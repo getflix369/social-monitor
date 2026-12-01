@@ -1401,3 +1401,8 @@ https://accounts.google.com/InteractiveLogin?emr=1&ltmpl=default&nojavascript=1&
 https://accounts.google.com/
 https://workspace.google.com/products/gmail/
 https://support.google.com/mail/?hl=en
+https://xenforo.com/community/resources/io-dark-mode.6804/
+https://xenforo.com/community/resources/shoutbox-by-siropu.5668/
+https://docs.xenforo.com/manual/content/embeds/giphy
+https://docs.xenforo.com/manual/users/discipline/warnings
+https://xenforo.com/community/forums/have-you-seen/
