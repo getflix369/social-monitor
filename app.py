@@ -1,6 +1,9 @@
 import difflib
 import base64
+import csv
 import io
+import socket
+import ssl
 import zipfile
 try:
   from zoneinfo import ZoneInfo
@@ -2603,6 +2606,9 @@ REQUIRED_COLUMNS = {
     "is_custom_target": "INTEGER DEFAULT 0",
     "raw_snippet": "TEXT DEFAULT ''",
     "image_url": "TEXT DEFAULT ''",
+    "geo_region": "TEXT DEFAULT ''",
+    "geo_city": "TEXT DEFAULT ''",
+    "geo_country": "TEXT DEFAULT ''",
     "created_at": "REAL DEFAULT 0",
     "telegram_sent": "INTEGER DEFAULT 0",
 }
@@ -2621,6 +2627,9 @@ INSERT_COLUMN_NAMES = [
     "is_custom_target",
     "raw_snippet",
     "image_url",
+    "geo_region",
+    "geo_city",
+    "geo_country",
     "created_at",
 ]
 
@@ -2656,6 +2665,9 @@ def _create_fresh_articles_table(c):
             is_custom_target INTEGER DEFAULT 0,
             raw_snippet TEXT DEFAULT '',
             image_url TEXT DEFAULT '',
+            geo_region TEXT DEFAULT '',
+            geo_city TEXT DEFAULT '',
+            geo_country TEXT DEFAULT '',
             created_at REAL DEFAULT 0
         )
         """)
@@ -2723,6 +2735,8 @@ def _ensure_schema_on_conn(conn):
         "CREATE INDEX IF NOT EXISTS idx_pub_ts ON articles(pub_timestamp DESC)"
     )
     c.execute("CREATE INDEX IF NOT EXISTS idx_platform ON articles(platform)")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_geo_region ON articles(geo_region)")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_geo_country ON articles(geo_country)")
   except Exception:
     pass
   conn.commit()
@@ -3159,6 +3173,17 @@ def fetch_articles_from_db(use_cache: bool = True):
           continue
         if is_tgt and not belongs_to_any_custom_target(d, current_targets):
           continue
+        if not d.get("geo_region") or not d.get("geo_country"):
+          _gr, _gc, _gcn = geoparse_article_location(
+              d.get("title", ""),
+              f"{d.get('summary', '')} {d.get('raw_snippet', '')}",
+              d.get("url", ""),
+              d.get("source_name", ""),
+              d.get("platform", ""),
+          )
+          d["geo_region"] = d.get("geo_region") or _gr
+          d["geo_city"] = d.get("geo_city") or _gc
+          d["geo_country"] = d.get("geo_country") or _gcn
         db_rows.append(d)
       conn.close()
     except Exception:
@@ -3224,6 +3249,8 @@ def load_credentials():
       "admin_pin": DEFAULT_ADMIN_PIN,
       "daily_report_enabled": True,
       "daily_report_hour": 21,
+      "osiris_telegram_channels": "hespress,le360ar,alyaoum24,medi1tv,aljazeera,france24_ar,skynewsarabia",
+      "enable_gdelt": True,
   }
   if os.path.exists(CREDENTIALS_FILE):
     try:
@@ -8769,6 +8796,552 @@ def _telegram_bot_updates_listener():
     time.sleep(0.5)
 
 
+
+# =====================================================================
+# محرك OSIRIS المجاني: التحديد الجغرافي، رصد تلغرام OSINT، GDELT، وفحص OpenSanctions / RECON
+# =====================================================================
+DEFAULT_OSIRIS_TELEGRAM_CHANNELS = [
+    "hespress",
+    "le360ar",
+    "alyaoum24",
+    "medi1tv",
+    "aljazeera",
+    "france24_ar",
+    "skynewsarabia",
+]
+
+MOROCCO_GEO_REGIONS = [
+    ("جهة الرباط سلا القنيطرة", [
+        ("الرباط", ["الرباط", "rabat", "محكمة النقض", "المجلس الأعلى للسلطة القضائية", "رئاسة النيابة العامة"]),
+        ("سلا", ["سلا", "sale", "salé"]),
+        ("القنيطرة", ["القنيطرة", "kenitra", "kénitra"]),
+        ("تمارة", ["تمارة", "الصخيرات", "temara", "témara", "skhirat"]),
+        ("الخميسات", ["الخميسات", "khemisset", "khémisset"]),
+        ("سيدي قاسم", ["سيدي قاسم", "sidi kacem"]),
+        ("سيدي سليمان", ["سيدي سليمان", "sidi slimane"]),
+    ]),
+    ("جهة الدار البيضاء سطات", [
+        ("الدار البيضاء", ["الدار البيضاء", "كازابلانكا", "casablanca", "عين السبع", "أنفا"]),
+        ("سطات", ["سطات", "settat"]),
+        ("المحمدية", ["المحمدية", "mohammedia"]),
+        ("الجديدة", ["الجديدة", "el jadida"]),
+        ("برشيد", ["برشيد", "berrechid"]),
+        ("بنسليمان", ["بنسليمان", "benslimane"]),
+        ("سيدي بنور", ["سيدي بنور", "sidi bennour"]),
+    ]),
+    ("جهة طنجة تطوان الحسيمة", [
+        ("طنجة", ["طنجة", "tanger", "tangier"]),
+        ("تطوان", ["تطوان", "tetouan", "tétouan"]),
+        ("الحسيمة", ["الحسيمة", "al hoceima", "hoceima"]),
+        ("العرائش", ["العرائش", "larache", "القصر الكبير"]),
+        ("شفشاون", ["شفشاون", "chefchaouen"]),
+        ("وزان", ["وزان", "ouazzane"]),
+        ("المضيق الفنيدق", ["المضيق", "الفنيدق", "fnideq", "m'diq"]),
+    ]),
+    ("جهة مراكش آسفي", [
+        ("مراكش", ["مراكش", "marrakech", "marrakesh"]),
+        ("آسفي", ["آسفي", "safi"]),
+        ("الصويرة", ["الصويرة", "essaouira"]),
+        ("قلعة السراغنة", ["قلعة السراغنة", "kelaat sraghna"]),
+        ("شيشاوة", ["شيشاوة", "chichaoua"]),
+        ("الحوز", ["الحوز", "al haouz"]),
+        ("اليوسفية", ["اليوسفية", "youssoufia"]),
+    ]),
+    ("جهة فاس مكناس", [
+        ("فاس", ["فاس", "fes", "fès", "fez"]),
+        ("مكناس", ["مكناس", "meknes", "meknès"]),
+        ("تازة", ["تازة", "taza"]),
+        ("صفرو", ["صفرو", "sefrou"]),
+        ("إفران", ["إفران", "ifrane"]),
+        ("تاونات", ["تاونات", "taounate"]),
+        ("الحاجب", ["الحاجب", "el hajeb"]),
+    ]),
+    ("جهة سوس ماسة", [
+        ("أكادير", ["أكادير", "agadir", "إنزكان", "أيت ملول", "inezgane"]),
+        ("تارودانت", ["تارودانت", "taroudant"]),
+        ("تزنيت", ["تزنيت", "tiznit"]),
+        ("طاطا", ["طاطا", "tata"]),
+    ]),
+    ("جهة الشرق", [
+        ("وجدة", ["وجدة", "oujda"]),
+        ("الناظور", ["الناظور", "nador"]),
+        ("بركان", ["بركان", "berkane"]),
+        ("تاوريرت", ["تاوريرت", "taourirt"]),
+        ("جرسيف", ["جرسيف", "guercif"]),
+        ("فجيج", ["فجيج", "figuig"]),
+    ]),
+    ("جهة بني ملال خنيفرة", [
+        ("بني ملال", ["بني ملال", "beni mellal"]),
+        ("خنيفرة", ["خنيفرة", "khenifra", "khénifra"]),
+        ("خريبكة", ["خريبكة", "khouribga"]),
+        ("الفقيه بن صالح", ["الفقيه بن صالح", "fquih ben salah"]),
+        ("أزيلال", ["أزيلال", "azilal"]),
+    ]),
+    ("جهة درعة تافيلالت", [
+        ("الرشيدية", ["الرشيدية", "errachidia"]),
+        ("ورزازات", ["ورزازات", "ouarzazate"]),
+        ("زاكورة", ["زاكورة", "zagora"]),
+        ("تنغير", ["تنغير", "tinghir"]),
+        ("ميدلت", ["ميدلت", "midelt"]),
+    ]),
+    ("جهة كلميم واد نون", [
+        ("كلميم", ["كلميم", "guelmim"]),
+        ("طانطان", ["طانطان", "tan-tan", "tantan"]),
+        ("سيدي إفني", ["سيدي إفني", "sidi ifni"]),
+    ]),
+    ("جهة العيون الساقية الحمراء", [
+        ("العيون", ["العيون", "laayoune", "laâyoune"]),
+        ("بوجدور", ["بوجدور", "boujdour"]),
+        ("السمارة", ["السمارة", "smara"]),
+        ("طرفاية", ["طرفاية", "tarfaya"]),
+    ]),
+    ("جهة الداخلة وادي الذهب", [
+        ("الداخلة", ["الداخلة", "dakhla"]),
+        ("أوسرد", ["أوسرد", "aousserd"]),
+    ]),
+]
+
+INTL_GEO_CITIES = [
+    ("الولايات المتحدة", "واشنطن / نيويورك", ["washington", "new york", "واشنطن", "نيويورك", "us supreme court", "doj", "fbi"]),
+    ("فرنسا", "باريس", ["paris", "lyon", "marseille", "باريس", "ليون", "مارسيليا", "conseil d'etat", "cour de cassation"]),
+    ("إسبانيا", "مدريد / برشلونة", ["madrid", "barcelona", "ceuta", "melilla", "مدريد", "برشلونة", "سبتة", "مليلية", "audiencia nacional"]),
+    ("الجزائر", "الجزائر العاصمة", ["alger", "algiers", "oran", "الجزائر العاصمة", "وهران", "قسنطينة"]),
+    ("دولي", "لاهاي / جنيف / بروكسل", ["the hague", "la haye", "geneva", "genève", "brussels", "bruxelles", "strasbourg", "لاهاي", "جنيف", "بروكسل", "ستراسبورغ", "cij", "cpi", "icj", "icc"]),
+    ("المملكة المتحدة", "لندن", ["london", "uk supreme court", "لندن"]),
+    ("ألمانيا", "برلين / كارلسروه", ["berlin", "karlsruhe", "برلين"]),
+    ("بلجيكا", "بروكسل", ["belgium", "belgique", "بلجيكا"]),
+]
+
+
+def geoparse_article_location(
+    title: str,
+    summary_or_snippet: str = "",
+    url: str = "",
+    source_name: str = "",
+    platform: str = "",
+) -> tuple[str, str, str]:
+  """استخراج الجهة والمدينة المغربية أو الدولة المعنية من النص متعدد اللغات (على غرار OSIRIS Geoparser)."""
+  blob = f"{title} {summary_or_snippet} {source_name}".lower()
+
+  # 1. البحث أولاً عن المدن والجهات المغربية الـ 12
+  for region_name, cities in MOROCCO_GEO_REGIONS:
+    for city_ar, patterns in cities:
+      for pat in patterns:
+        if pat.lower() in blob:
+          return region_name, city_ar, "المغرب"
+
+  # 2. إذا كان المصدر وطنياً مغربياً أو يذكر المغرب صراحة بدون مدينة محددة
+  if platform == "الصحف" or any(k in blob for k in ("المغرب", "المملكة المغربية", "morocco", "maroc", "marruecos", "الصحراء المغربية")):
+    if platform == "الصحف":
+      return "المغرب (وطني عام)", "المغرب", "المغرب"
+
+  # 3. التحقق من الدول والمدن الدولية
+  if platform == "صحافة دولية":
+    c_tag, _ = detect_article_country_and_topic(title, summary_or_snippet, url, source_name, platform)
+    for cnt_name, city_label, pats in INTL_GEO_CITIES:
+      if any(p.lower() in blob for p in pats):
+        return f"دولي — {cnt_name}", city_label, cnt_name
+    if c_tag and c_tag != "المغرب":
+      return f"دولي — {c_tag}", c_tag, c_tag
+
+  for cnt_name, city_label, pats in INTL_GEO_CITIES:
+    if any(p.lower() in blob for p in pats):
+      return f"دولي — {cnt_name}", city_label, cnt_name
+
+  if platform in ("تلغرام OSINT", "فيسبوك", "إكس", "يوتيوب", "أخرى"):
+    if any(k in blob for k in ("المغرب", "المغربي", "الرباط", "القضاء المغربي", "maroc", "morocco")):
+      return "المغرب (وطني عام)", "المغرب", "المغرب"
+
+  return "غير محدد جغرافياً", "", ("المغرب" if platform == "الصحف" else "دولي")
+
+
+def _get_configured_osiris_tg_channels(cfg=None) -> list[str]:
+  if cfg is None:
+    try:
+      cfg = load_credentials()
+    except Exception:
+      cfg = {}
+  raw = str(cfg.get("osiris_telegram_channels") or "").strip()
+  if not raw:
+    return list(DEFAULT_OSIRIS_TELEGRAM_CHANNELS)
+  chans = []
+  for part in re.split(r"[,;\n\s]+", raw):
+    clean = part.strip().lstrip("@").replace("https://t.me/s/", "").replace("https://t.me/", "").strip("/")
+    if clean and re.match(r"^[A-Za-z0-9_]{3,64}$", clean):
+      chans.append(clean)
+  return chans or list(DEFAULT_OSIRIS_TELEGRAM_CHANNELS)
+
+
+def _fetch_single_telegram_channel_osint(channel_handle: str, max_age_sec: int, keywords: str = "") -> list[dict]:
+  """سحب منشورات قناة تلغرام عامة عبر معاينة الويب t.me/s/<channel> بدون Bot Token أو MTProto."""
+  url = f"https://t.me/s/{channel_handle}"
+  items = []
+  try:
+    resp = _direct_http_get(url, timeout=12)
+    if not resp or getattr(resp, "status_code", 0) != 200:
+      return []
+    html_txt = resp.text or ""
+    if "tgme_widget_message" not in html_txt:
+      return []
+    soup = BeautifulSoup(html_txt, "html.parser")
+    msg_wraps = soup.select(".tgme_widget_message_wrap")
+    now_ts = time.time()
+    kw_tokens = [k.strip().lower() for k in re.split(r"[,،\s]+", keywords or "") if len(k.strip()) >= 2]
+
+    for wrap in msg_wraps[-25:]:
+      msg_el = wrap.select_one(".tgme_widget_message")
+      if not msg_el:
+        continue
+      data_post = (msg_el.get("data-post") or "").strip()
+      post_url = f"https://t.me/{data_post}" if data_post else url
+
+      text_el = wrap.select_one(".tgme_widget_message_text")
+      raw_text = clean_display_text(text_el.get_text(" ", strip=True) if text_el else "")
+      if not raw_text or len(raw_text) < 25:
+        continue
+
+      # استخراج التاريخ من time[datetime]
+      time_el = wrap.select_one("time[datetime]")
+      dt_iso = (time_el.get("datetime") or "").strip() if time_el else ""
+      pub_str, pub_ts = extract_date_from_url_or_text(post_url, dt_iso, dt_iso, fallback_offset_sec=1800)
+      if max_age_sec > 0 and (now_ts - pub_ts) > max_age_sec:
+        continue
+
+      # استخراج صورة المنشور إن وجدت
+      img_url = ""
+      photo_el = wrap.select_one(".tgme_widget_message_photo_wrap")
+      if photo_el and photo_el.get("style"):
+        m_bg = re.search(r"url\([\x27\x22]?(https?://[^\x27\x22)]+)[\x27\x22]?\)", photo_el.get("style", ""))
+        if m_bg:
+          img_url = m_bg.group(1)
+
+      if kw_tokens and not any(kt in raw_text.lower() for kt in kw_tokens):
+        continue
+
+      is_intl_ch = channel_handle.lower() in ("aljazeera", "france24_ar", "skynewsarabia", "rtarabic", "bbcnewsarabic")
+      if not is_strictly_judicial_and_clean(
+          raw_text[:140], raw_text, post_url, keywords, is_target=False, is_international=is_intl_ch
+      ):
+        continue
+
+      first_line = raw_text.split("\n")[0].strip()
+      title_cand = first_line[:140] if len(first_line) > 15 else raw_text[:140]
+      geo_reg, geo_cit, geo_cnt = geoparse_article_location(
+          title_cand, raw_text, post_url, f"Telegram @{channel_handle}", "تلغرام OSINT"
+      )
+      items.append({
+          "title": title_cand,
+          "url": post_url,
+          "source_name": f"Telegram @{channel_handle}",
+          "platform": "تلغرام OSINT",
+          "pub_date": pub_str,
+          "pub_timestamp": pub_ts,
+          "raw_snippet": raw_text[:900],
+          "image_url": img_url,
+          "geo_region": geo_reg,
+          "geo_city": geo_cit,
+          "geo_country": geo_cnt,
+      })
+  except Exception:
+    pass
+  return items
+
+
+def scrape_telegram_osint_channels(keywords="", period="آخر 7 أيام", progress_cb=None, channels=None) -> list[dict]:
+  """رصد قنوات تلغرام المفتوحة بالتوازي (بدون مفاتيح API) على غرار طبقة OSIRIS Telegram OSINT."""
+  ch_list = channels or _get_configured_osiris_tg_channels()
+  max_age_sec = int((SEARCH_PERIOD_MAP.get(period) or {}).get("sec", 7 * 86400))
+  collected = []
+  if progress_cb:
+    progress_cb(0.1, f"جاري رصد {len(ch_list)} قناة تلغرام مفتوحة (t.me/s)...")
+  with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, max(1, len(ch_list)))) as ex:
+    futs = {ex.submit(_fetch_single_telegram_channel_osint, ch, max_age_sec, keywords): ch for ch in ch_list}
+    done_cnt = 0
+    for fut in concurrent.futures.as_completed(futs):
+      if is_stop_requested():
+        break
+      done_cnt += 1
+      try:
+        res = fut.result()
+        if res:
+          collected.extend(res)
+      except Exception:
+        pass
+      if progress_cb:
+        progress_cb(0.1 + 0.85 * (done_cnt / max(1, len(ch_list))), f"تم فحص قناة @{futs[fut]} ({done_cnt}/{len(ch_list)})")
+  return collected
+
+
+def scrape_gdelt_live_events(keywords="", period="آخر 7 أيام", progress_cb=None) -> list[dict]:
+  """رصد الأحداث والأخبار العالمية الفورية عبر واجهة GDELT Project 2.0 المجانية (بدون مفتاح API)."""
+  if progress_cb:
+    progress_cb(0.15, "جاري استعلام بوابة GDELT للأحداث العالمية الفورية...")
+  max_age_sec = int((SEARCH_PERIOD_MAP.get(period) or {}).get("sec", 7 * 86400))
+  timespan = "24h" if max_age_sec <= 86400 else ("3d" if max_age_sec <= 3 * 86400 else "7d")
+  queries = [
+      '(Morocco OR Maroc) (justice OR court OR tribunal OR judiciary OR law OR extradition)',
+      '("International Court of Justice" OR "Cour internationale de justice" OR "Cour pénale internationale")',
+  ]
+  if keywords and keywords.strip():
+    queries.insert(0, f'({keywords.strip()}) (Morocco OR justice OR court OR law)')
+
+  collected = []
+  seen_u = set()
+  now_ts = time.time()
+  for idx, q in enumerate(queries):
+    if is_stop_requested():
+      break
+    try:
+      api_u = (
+          "https://api.gdeltproject.org/api/v2/doc/doc?"
+          + urllib.parse.urlencode({
+              "query": q,
+              "mode": "ArtList",
+              "format": "json",
+              "sort": "DateDesc",
+              "maxrecords": "25",
+              "timespan": timespan,
+          })
+      )
+      resp = _direct_http_get(api_u, timeout=12)
+      if not resp or getattr(resp, "status_code", 0) != 200:
+        continue
+      data = resp.json()
+      for art in data.get("articles") or []:
+        u = str(art.get("url") or "").strip()
+        t = clean_display_text(art.get("title") or "")
+        if not u or not t or u in seen_u:
+          continue
+        seen_u.add(u)
+        domain = clean_display_text(art.get("domain") or "GDELT")
+        seen_dt = str(art.get("seendate") or "")
+        pub_str, pub_ts = extract_date_from_url_or_text(u, seen_dt, seen_dt, fallback_offset_sec=1800)
+        if max_age_sec > 0 and (now_ts - pub_ts) > max_age_sec:
+          continue
+        if not is_strictly_judicial_and_clean(t, t, u, keywords, is_target=False, is_international=True):
+          continue
+        geo_reg, geo_cit, geo_cnt = geoparse_article_location(t, str(art.get("sourcecountry") or ""), u, domain, "صحافة دولية")
+        collected.append({
+            "title": t,
+            "url": u,
+            "source_name": f"GDELT • {domain}",
+            "platform": "صحافة دولية",
+            "pub_date": pub_str,
+            "pub_timestamp": pub_ts,
+            "raw_snippet": f"{t} ({art.get('sourcecountry', '')})",
+            "image_url": str(art.get("socialimage") or "").strip(),
+            "geo_region": geo_reg,
+            "geo_city": geo_cit,
+            "geo_country": geo_cnt,
+        })
+    except Exception:
+      pass
+    if progress_cb:
+      progress_cb(0.2 + 0.7 * ((idx + 1) / len(queries)), f"تم مسح تغذية GDELT ({idx + 1}/{len(queries)})")
+  return collected
+
+
+OPENSANCTIONS_CACHE_FILE = os.path.join(tempfile.gettempdir(), "osiris_opensanctions_sdn.csv")
+OPENSANCTIONS_SDN_URLS = [
+    "https://data.opensanctions.org/datasets/latest/us_ofac_sdn/targets.simple.csv",
+    "https://www.treasury.gov/ofac/downloads/sdn.csv",
+]
+
+
+def load_opensanctions_sdn_index(force_refresh: bool = False) -> tuple[list[dict], str]:
+  """تحميل وتخزين قائمة العقوبات الدولية (OpenSanctions / US OFAC SDN) مجاناً لمدة 24 ساعة."""
+  rt = get_shared_runtime()
+  cached = rt.get("_opensanctions_rows")
+  cached_ts = float(rt.get("_opensanctions_ts", 0))
+  if not force_refresh and isinstance(cached, list) and cached and (time.time() - cached_ts) < 86400:
+    return cached, str(rt.get("_opensanctions_src", "OpenSanctions OFAC SDN"))
+
+  csv_text = ""
+  src_label = "OpenSanctions OFAC SDN (ذاكرة مؤقتة)"
+  if (
+      not force_refresh
+      and os.path.exists(OPENSANCTIONS_CACHE_FILE)
+      and (time.time() - os.path.getmtime(OPENSANCTIONS_CACHE_FILE)) < 86400
+  ):
+    try:
+      with open(OPENSANCTIONS_CACHE_FILE, "r", encoding="utf-8", errors="ignore") as f:
+        csv_text = f.read()
+    except Exception:
+      csv_text = ""
+
+  if not csv_text:
+    for ds_url in OPENSANCTIONS_SDN_URLS:
+      try:
+        r = _direct_http_get(ds_url, timeout=25)
+        if r and getattr(r, "status_code", 0) == 200 and len(r.text or "") > 10000:
+          csv_text = r.text
+          src_label = "OpenSanctions OFAC SDN" if "opensanctions" in ds_url else "US Treasury OFAC SDN"
+          try:
+            with open(OPENSANCTIONS_CACHE_FILE, "w", encoding="utf-8") as f:
+              f.write(csv_text)
+          except Exception:
+            pass
+          break
+      except Exception:
+        continue
+
+  rows = []
+  if csv_text:
+    try:
+      reader = csv.reader(io.StringIO(csv_text))
+      header = next(reader, None)
+      is_opensanctions_fmt = bool(header and "schema" in [h.lower() for h in header])
+      if is_opensanctions_fmt:
+        col_idx = {h.lower(): i for i, h in enumerate(header)}
+        for row in reader:
+          if len(row) < 3:
+            continue
+          name_val = row[col_idx.get("name", 2)].strip() if col_idx.get("name", 2) < len(row) else ""
+          if not name_val:
+            continue
+          schema_val = row[col_idx.get("schema", 1)].strip() if col_idx.get("schema", 1) < len(row) else "Entity"
+          countries_val = row[col_idx.get("countries", 5)].strip() if col_idx.get("countries", 5) < len(row) else ""
+          aliases_val = row[col_idx.get("aliases", 3)].strip() if col_idx.get("aliases", 3) < len(row) else ""
+          id_val = row[col_idx.get("id", 0)].strip()
+          rows.append({
+              "id": id_val,
+              "name": name_val,
+              "schema": schema_val,
+              "countries": countries_val,
+              "aliases": aliases_val,
+              "dataset": src_label,
+              "search_blob": f"{name_val} {aliases_val} {countries_val} {id_val}".lower(),
+          })
+      else:
+        # تنسيق sdn.csv الكلاسيكي
+        if header and len(header) >= 3:
+          rows.append({
+              "id": header[0].strip(),
+              "name": header[1].strip(),
+              "schema": header[2].strip() or "Entity",
+              "countries": "",
+              "aliases": header[11].strip() if len(header) > 11 else "",
+              "dataset": src_label,
+              "search_blob": f"{header[1]} {header[2]}".lower(),
+          })
+        for row in reader:
+          if len(row) < 3:
+            continue
+          nm = row[1].strip()
+          if not nm:
+            continue
+          rows.append({
+              "id": row[0].strip(),
+              "name": nm,
+              "schema": row[2].strip() or "Entity",
+              "countries": "",
+              "aliases": row[11].strip() if len(row) > 11 else "",
+              "dataset": src_label,
+              "search_blob": f"{nm} {row[2]} {row[11] if len(row) > 11 else ''}".lower(),
+          })
+    except Exception:
+      pass
+
+  if rows:
+    rt["_opensanctions_rows"] = rows
+    rt["_opensanctions_ts"] = time.time()
+    rt["_opensanctions_src"] = src_label
+  return rows, src_label
+
+
+def search_opensanctions_entities(query: str, schema_filter: str = "الكل", limit: int = 30) -> tuple[list[dict], int, str]:
+  """البحث الفوري عن الأشخاص والشركات والسفن والطائرات في قوائم العقوبات الدولية."""
+  q = (query or "").strip().lower()
+  rows, src_label = load_opensanctions_sdn_index()
+  if not q:
+    return [], len(rows), src_label
+  tokens = [t for t in re.split(r"\s+", q) if len(t) >= 2]
+  schema_map = {
+      "أشخاص (Person)": "person",
+      "شركات ومنظمات (Company / Organization)": ("company", "organization", "legalentity"),
+      "سفن وطائرات (Vessel / Aircraft)": ("vessel", "aircraft"),
+  }
+  allowed_schema = schema_map.get(schema_filter)
+  matches = []
+  for r in rows:
+    if allowed_schema:
+      sc_l = r["schema"].lower()
+      if isinstance(allowed_schema, tuple):
+        if not any(a in sc_l for a in allowed_schema):
+          continue
+      elif allowed_schema not in sc_l:
+        continue
+    blob = r["search_blob"]
+    if all(tok in blob for tok in tokens):
+      matches.append(r)
+      if len(matches) >= limit:
+        break
+  return matches, len(rows), src_label
+
+
+def inspect_domain_recon(domain_or_url: str) -> dict:
+  """فحص تقني للنطاق (DNS + شهادة SSL + RDAP/WHOIS) مع مطابقة تلقائية ضد قائمة العقوبات OFAC SDN."""
+  raw = (domain_or_url or "").strip()
+  if not raw:
+    return {"error": "يرجى إدخال اسم نطاق أو رابط موقع صحيح."}
+  if "://" in raw:
+    host = urllib.parse.urlparse(raw).netloc.split(":")[0].lower()
+  else:
+    host = raw.split("/")[0].split(":")[0].lower()
+  host = host.lstrip("www.") if host.startswith("www.") and host.count(".") > 1 else host
+
+  res = {
+      "host": host,
+      "ips": [],
+      "ssl_issuer": "غير متاح",
+      "ssl_expires": "غير متاح",
+      "rdap_registrar": "غير متاح",
+      "rdap_country": "غير محدد",
+      "sanctions_hits": [],
+  }
+  try:
+    _, _, ips = socket.gethostbyname_ex(host)
+    res["ips"] = list(dict.fromkeys(ips))[:6]
+  except Exception:
+    pass
+
+  try:
+    ctx = ssl.create_default_context()
+    with ctx.wrap_socket(socket.socket(socket.AF_INET), server_hostname=host) as s:
+      s.settimeout(5.0)
+      s.connect((host, 443))
+      cert = s.getpeercert() or {}
+      issuer_parts = [v for tup in cert.get("issuer", ()) for k, v in tup if k in ("organizationName", "commonName")]
+      res["ssl_issuer"] = " / ".join(issuer_parts) if issuer_parts else "شهادة SSL صالحة"
+      res["ssl_expires"] = str(cert.get("notAfter") or "غير محدد")
+  except Exception:
+    pass
+
+  try:
+    r = _direct_http_get(f"https://rdap.org/domain/{host}", timeout=8)
+    if r and getattr(r, "status_code", 0) == 200:
+      rd = r.json()
+      for ent in rd.get("entities") or []:
+        roles = ent.get("roles") or []
+        vcard = ent.get("vcardArray") or []
+        fn_val = ""
+        if len(vcard) >= 2 and isinstance(vcard[1], list):
+          for item in vcard[1]:
+            if isinstance(item, list) and len(item) >= 4 and item[0] in ("fn", "org"):
+              fn_val = str(item[3]).strip()
+              break
+        if fn_val and ("registrar" in roles or "registrant" in roles):
+          res["rdap_registrar"] = fn_val
+          hits, _, _ = search_opensanctions_entities(fn_val, limit=5)
+          if hits:
+            res["sanctions_hits"].extend(hits)
+          break
+  except Exception:
+    pass
+
+  return res
+
+
 def quick_process_and_save(
     items: list, cfg: dict, is_target_run: bool = False, open_web_keyword: bool = False
 ) -> int:
@@ -8919,6 +9492,17 @@ def quick_process_and_save(
       )
 
     final_display_title = clean_display_text(ai_res.get("translated_title") or it["title"])
+    _geo_r = clean_display_text(it.get("geo_region") or "")
+    _geo_c = clean_display_text(it.get("geo_city") or "")
+    _geo_cn = clean_display_text(it.get("geo_country") or "")
+    if not _geo_r or not _geo_cn:
+      _geo_r, _geo_c, _geo_cn = geoparse_article_location(
+          final_display_title,
+          f"{ai_res.get('summary', '')} {raw_snip}",
+          it.get("url", ""),
+          src,
+          plat,
+      )
 
     record = {
         "title": final_display_title,
@@ -8936,6 +9520,9 @@ def quick_process_and_save(
         ),
         "raw_snippet": raw_snip[:1200],
         "image_url": img_url,
+        "geo_region": _geo_r,
+        "geo_city": _geo_c,
+        "geo_country": _geo_cn,
         "created_at": time.time(),
         "telegram_sent": 0,
     }
@@ -8971,8 +9558,8 @@ def quick_process_and_save(
                             title, summary, source_name, platform, url,
                             pub_date, pub_timestamp, sentiment, category,
                             relevance_score, is_custom_target, raw_snippet,
-                            image_url, created_at, telegram_sent
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            image_url, geo_region, geo_city, geo_country, created_at, telegram_sent
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
               (
                   rec["title"],
@@ -8988,6 +9575,9 @@ def quick_process_and_save(
                   rec["is_custom_target"],
                   rec["raw_snippet"],
                   rec["image_url"],
+                  rec.get("geo_region", ""),
+                  rec.get("geo_city", ""),
+                  rec.get("geo_country", ""),
                   rec["created_at"],
                   0,
               ),
@@ -9066,6 +9656,9 @@ def run_headless_background_cycle() -> int:
     raw_items = []
     raw_items.extend(scrape_moroccan_press(kw, s_period))
     raw_items.extend(scrape_international_press(kw, s_period))
+    raw_items.extend(scrape_telegram_osint_channels(kw, s_period, channels=_get_configured_osiris_tg_channels(cfg)))
+    if cfg.get("enable_gdelt", True):
+      raw_items.extend(scrape_gdelt_live_events(kw, s_period))
     raw_items.extend(scrape_youtube_platform(kw, s_period))
     raw_items.extend(scrape_facebook_platform(kw, s_period))
     raw_items.extend(scrape_x_platform(kw, s_period))
@@ -10156,6 +10749,7 @@ intl_live = [a for a in live_articles if a.get("platform") == "صحافة دول
 fb_live = [a for a in live_articles if a.get("platform") == "فيسبوك"]
 x_live = [a for a in live_articles if a.get("platform") == "إكس"]
 yt_live = [a for a in live_articles if a.get("platform") == "يوتيوب"]
+tg_osint_live = [a for a in live_articles if a.get("platform") == "تلغرام OSINT"]
 other_live = [a for a in live_articles if a.get("platform") == "أخرى"]
 target_live = [
     a
@@ -10200,6 +10794,7 @@ UNIFIED_MONITOR_OPTIONS = [
     ("intl_es", "🇪🇸 الصحافة الإسبانية (Spain)", "الصحافة الإسبانية", len([a for a in intl_live if a.get("_intl_country") == "إسبانيا"])),
     ("intl_dz", "🇩🇿 الصحافة الجزائرية (Algeria)", "الصحافة الجزائرية", len([a for a in intl_live if a.get("_intl_country") == "الجزائر"])),
     ("intl_gl", "🏛️ المحاكم والهيئات الدولية (CIJ / CPI / CJUE)", "الهيئات الدولية", len([a for a in intl_live if a.get("_intl_country") == "دولي"])),
+    ("tg_osint", "✈️ قنوات تلغرام المفتوحة (OSINT t.me/s)", "تلغرام OSINT", len(tg_osint_live)),
     ("fb", "🟦 منصة فيسبوك (Facebook)", "منصة فيسبوك", len(fb_live)),
     ("x", "⬛ منصة إكس (X / Twitter)", "منصة إكس", len(x_live)),
     ("yt", "🟥 منصة يوتيوب (YouTube)", "منصة يوتيوب", len(yt_live)),
@@ -10252,6 +10847,7 @@ QUICK_NAV_CARDS = [
     ("press", "📰 الصحف الوطنية", len(press_live)),
     ("intl", "🌍 الصحافة الدولية", len(intl_live)),
     ("intl_ma", "🇲🇦 دولية عن المغرب", len([a for a in intl_live if a.get("_intl_topic") == "يتطرق للمغرب" or a.get("category") == "يتطرق للمغرب"])),
+    ("tg_osint", "✈️ تلغرام OSINT", len(tg_osint_live)),
     ("fb", "🟦 فيسبوك", len(fb_live)),
     ("x", "⬛ إكس (X)", len(x_live)),
     ("yt", "🟥 يوتيوب", len(yt_live)),
@@ -10449,6 +11045,15 @@ with col_side_panel:
           options=interval_options,
           index=interval_options.index(curr_interval) if curr_interval in interval_options else 0,
       )
+      osiris_tg_in = st.text_area(
+          "قنوات تلغرام المفتوحة للرصد (t.me/s) مفصولة بفاصلة",
+          value=cfg.get("osiris_telegram_channels", ",".join(DEFAULT_OSIRIS_TELEGRAM_CHANNELS)),
+          height=72,
+      )
+      enable_gdelt_in = st.toggle(
+          "تفعيل رصد GDELT العالمي الفوري (بدون مفتاح API)",
+          value=bool(cfg.get("enable_gdelt", True)),
+      )
 
       st.markdown("##### 🛡️ تغيير الرمز السري للمشرف")
       new_pin_in = st.text_input(
@@ -10475,6 +11080,8 @@ with col_side_panel:
             cfg["telegram_chat_id"] = tg_chat_in.strip() or DEFAULT_TG_CHAT_ID
             cfg["auto_monitor"] = bool(auto_mon_in)
             cfg["monitor_interval"] = interval_in
+            cfg["osiris_telegram_channels"] = osiris_tg_in.strip()
+            cfg["enable_gdelt"] = bool(enable_gdelt_in)
             save_credentials(cfg)
             st.success("✅ تم حفظ الإعدادات وتحديث الرمز السري بنجاح")
         else:
@@ -10483,6 +11090,8 @@ with col_side_panel:
           cfg["telegram_chat_id"] = tg_chat_in.strip() or DEFAULT_TG_CHAT_ID
           cfg["auto_monitor"] = bool(auto_mon_in)
           cfg["monitor_interval"] = interval_in
+          cfg["osiris_telegram_channels"] = osiris_tg_in.strip()
+          cfg["enable_gdelt"] = bool(enable_gdelt_in)
           save_credentials(cfg)
           st.success("✅ تم حفظ الإعدادات بنجاح")
 
@@ -10532,6 +11141,7 @@ def render_article_cards(
   plat_type_label = {
       "الصحف": "📰 صحافة وطنية",
       "صحافة دولية": "🌍 صحافة دولية",
+      "تلغرام OSINT": "✈️ تلغرام OSINT",
       "فيسبوك": "🟦 منشور فيسبوك",
       "إكس": "⬛ منشور إكس",
       "يوتيوب": "🟥 فيديو يوتيوب",
@@ -10588,6 +11198,18 @@ def render_article_cards(
         if int(item.get("is_custom_target", 0)) == 1
         else ""
     )
+    _card_geo_r = clean_display_text(item.get("geo_region") or "")
+    _card_geo_c = clean_display_text(item.get("geo_city") or "")
+    _geo_label = (
+        f"{_card_geo_r} — {_card_geo_c}"
+        if (_card_geo_r and _card_geo_c and _card_geo_c not in _card_geo_r)
+        else (_card_geo_r or _card_geo_c)
+    )
+    geo_tag_html = (
+        f'<span style="background:rgba(20,184,166,0.16);border:1px solid rgba(45,212,191,0.4);color:#5eead4;font-size:0.74rem;font-weight:700;padding:2px 8px;border-radius:999px;">📍 {html.escape(_geo_label)}</span>'
+        if _geo_label and _geo_label != "غير محدد جغرافياً"
+        else ""
+    )
 
     card_html = (
         f'<div class="news-card {css_cls}" dir="rtl" style="direction:rtl !important;text-align:right !important;">'
@@ -10599,6 +11221,7 @@ def render_article_cards(
         '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;direction:rtl !important;text-align:right !important;">'
         f'<span class="badge-plat">{html.escape(type_badge_txt)}</span>'
         f"{target_tag}"
+        f"{geo_tag_html}"
         f'<span style="font-weight:800;color:#e2e8f0;font-size:0.86rem;">{source_safe}</span>'
         f'<span style="color:#cbd5e1;font-size:0.82rem;">• {category_safe}</span>'
         "</div>"
@@ -10663,6 +11286,8 @@ with col_main_feed:
       steps = [
           ("الصحف المغربية", lambda cb: scrape_moroccan_press(kw, s_period, cb)),
           ("الصحافة الدولية", lambda cb: scrape_international_press(kw, s_period, cb)),
+          ("قنوات تلغرام المفتوحة (OSINT)", lambda cb: scrape_telegram_osint_channels(kw, s_period, cb)),
+          ("بوابة GDELT العالمية", lambda cb: scrape_gdelt_live_events(kw, s_period, cb) if cfg.get("enable_gdelt", True) else []),
           ("يوتيوب", lambda cb: scrape_youtube_platform(kw, s_period, cb)),
           ("فيسبوك", lambda cb: scrape_facebook_platform(kw, s_period, cb)),
           ("منصة إكس", lambda cb: scrape_x_platform(kw, s_period, cb)),
@@ -10685,6 +11310,10 @@ with col_main_feed:
       collected = scrape_moroccan_press(kw, s_period, update_ui_progress)
     elif mode_key == "intl":
       collected = scrape_international_press(kw, s_period, update_ui_progress)
+      if cfg.get("enable_gdelt", True) and not is_stop_requested():
+        collected.extend(scrape_gdelt_live_events(kw, s_period, update_ui_progress))
+    elif mode_key == "tg_osint":
+      collected = scrape_telegram_osint_channels(kw, s_period, update_ui_progress)
     elif mode_key == "fb":
       collected = scrape_facebook_platform(kw, s_period, update_ui_progress)
     elif mode_key == "x":
@@ -10775,6 +11404,7 @@ with col_main_feed:
       "intl_es": ([a for a in intl_live if a.get("_intl_country") == "إسبانيا"], "الصحافة الإسبانية (Spain)"),
       "intl_dz": ([a for a in intl_live if a.get("_intl_country") == "الجزائر"], "الصحافة الجزائرية (Algeria)"),
       "intl_gl": ([a for a in intl_live if a.get("_intl_country") == "دولي"], "المحاكم والهيئات الدولية (CIJ / CPI / CJUE)"),
+      "tg_osint": (tg_osint_live, "قنوات تلغرام المفتوحة (OSIRIS OSINT — t.me/s)"),
       "fb": (fb_live, "منصة فيسبوك — الصفحات والمنشورات القضائية"),
       "x": (x_live, "منصة إكس (X) — التغريدات والحسابات"),
       "yt": (yt_live, "منصة يوتيوب — القنوات والفيديوهات"),
@@ -10833,6 +11463,7 @@ with col_main_feed:
     st.session_state.pop("last_web_keyword_results", None)
     st.session_state.pop("last_web_keyword_query", None)
     st.session_state["adv_filter_country"] = "الكل"
+    st.session_state["adv_filter_geo"] = "الكل"
     st.session_state["adv_filter_topic"] = "الكل"
     st.session_state["adv_filter_source"] = "الكل"
     st.session_state["adv_filter_time"] = "كل الأوقات"
@@ -10869,30 +11500,37 @@ with col_main_feed:
         key="global_sort_order",
     )
 
-  # شريط الفلاتر المتقدمة (الدولة، الموضوع القضائي، المصدر/الجريدة، والنافذة الزمنية)
+  # شريط الفلاتر المتقدمة (الدولة، الجهة/المدينة، الموضوع، المصدر، والنافذة الزمنية)
   available_sources = sorted(list({clean_display_text(a.get("source_name") or "") for a in displayed_articles if clean_display_text(a.get("source_name") or "")}))
-  col_af_country, col_af_topic, col_af_source, col_af_time = st.columns(4)
+  available_geos = sorted(list({clean_display_text(a.get("geo_region") or "") for a in displayed_articles if clean_display_text(a.get("geo_region") or "") and clean_display_text(a.get("geo_region") or "") != "غير محدد جغرافياً"}))
+  col_af_country, col_af_geo, col_af_topic, col_af_source, col_af_time = st.columns(5)
   with col_af_country:
     adv_country = st.selectbox(
-        "🌍 تصفية حسب الدولة:",
+        "🌍 الدولة:",
         options=["الكل", "المغرب", "الولايات المتحدة", "فرنسا", "إسبانيا", "الجزائر", "دولي"],
         key="adv_filter_country",
     )
+  with col_af_geo:
+    adv_geo = st.selectbox(
+        "📍 الجهة / المنطقة:",
+        options=["الكل"] + available_geos,
+        key="adv_filter_geo",
+    )
   with col_af_topic:
     adv_topic = st.selectbox(
-        "⚖️ تصفية حسب الموضوع:",
+        "⚖️ الموضوع:",
         options=["الكل", "شؤون قضائية ومحاكم", "يتطرق للمغرب", "قضاء دولي", "قضايا وتسليم واتفاقيات"],
         key="adv_filter_topic",
     )
   with col_af_source:
     adv_source = st.selectbox(
-        "🗞️ تصفية حسب المصدر / الصحيفة:",
+        "🗞️ المصدر:",
         options=["الكل"] + available_sources[:80],
         key="adv_filter_source",
     )
   with col_af_time:
     adv_time = st.selectbox(
-        "⏱️ تصفية حسب وقت النشر:",
+        "⏱️ وقت النشر:",
         options=["كل الأوقات", "آخر 6 ساعات", "آخر 24 ساعة", "آخر 3 أيام", "آخر 7 أيام", "آخر 30 يوماً"],
         key="adv_filter_time",
     )
@@ -10916,7 +11554,14 @@ with col_main_feed:
           pool_gs.append(_it_g)
     displayed_articles = smart_search_articles(pool_gs, q_gs)
 
-  # تطبيق الفلاتر المتقدمة الأربعة
+  # تطبيق الفلاتر المتقدمة الخمسة (بما فيها التصفية الجغرافية حسب الجهات والمدن)
+  if adv_geo != "الكل":
+    displayed_articles = [
+        a for a in displayed_articles
+        if clean_display_text(a.get("geo_region") or "") == adv_geo
+        or clean_display_text(a.get("geo_city") or "") == adv_geo
+    ]
+
   if adv_country != "الكل":
     displayed_articles = [
         a for a in displayed_articles
@@ -10982,6 +11627,98 @@ with col_main_feed:
   page_limit = int(st.session_state.get("feed_page_limit", 15))
   paginated_articles = displayed_articles[:page_limit]
 
+
+  # =====================================================================
+  # تبويب فحص الكيانات والعقوبات الدولية (OpenSanctions / OFAC SDN) وأدوات RECON
+  # =====================================================================
+  with st.expander("🛡️ فحص الكيانات والعقوبات الدولية (OpenSanctions / OFAC SDN) والتحقق من المواقع", expanded=False):
+    render_html("""
+    <div style="background:linear-gradient(145deg, rgba(11,36,44,0.95) 0%, rgba(7,22,28,0.92) 100%);border:1px solid rgba(212,175,55,0.45);border-right:4px solid #d4af37;border-radius:12px;padding:12px 15px;margin-bottom:10px;" dir="rtl">
+        <div style="font-size:0.96rem;font-weight:900;color:#f3e5ab;">🛡️ محرك الاستقصاء وفحص العقوبات (مقتبس من OSIRIS RECON & SANCTIONS)</div>
+        <div style="font-size:0.8rem;color:#cbd5e1;margin-top:3px;">فحص مجاني بدون مفاتيح API لأسماء الأشخاص والشركات والسفن والطائرات مقابل قوائم <b>OpenSanctions / US OFAC SDN</b>، بالإضافة إلى فحص موثوقية النطاقات (DNS / SSL / RDAP).</div>
+    </div>
+    """)
+    tab_sanctions, tab_recon = st.tabs([
+        "⚖️ فحص قوائم العقوبات (OpenSanctions / OFAC)",
+        "🌐 فحص النطاقات وموثوقية المواقع (RECON)",
+    ])
+    with tab_sanctions:
+      with st.form("opensanctions_search_form", clear_on_submit=False):
+        col_os_q, col_os_type, col_os_btn = st.columns([2.2, 1.4, 1.0])
+        with col_os_q:
+          os_query = st.text_input(
+              "اسم الشخص أو الشركة أو الكيان أو السفينة:",
+              placeholder="مثال: اسم شخص، شركة، سفينة، أو معرف...",
+              key="os_sanctions_query_in",
+          )
+        with col_os_type:
+          os_schema = st.selectbox(
+              "نوع الكيان:",
+              options=["الكل", "أشخاص (Person)", "شركات ومنظمات (Company / Organization)", "سفن وطائرات (Vessel / Aircraft)"],
+              key="os_sanctions_schema_in",
+          )
+        with col_os_btn:
+          st.markdown("<div style='height:26px;'></div>", unsafe_allow_html=True)
+          os_submitted = st.form_submit_button("🔎 فحص فوري", type="primary", use_container_width=True)
+      if os_submitted and os_query.strip():
+        with st.spinner("جاري مطابقة الكيان مع قاعدة بيانات OpenSanctions / OFAC SDN..."):
+          os_hits, os_total, os_src = search_opensanctions_entities(os_query.strip(), schema_filter=os_schema, limit=25)
+        if os_hits:
+          st.warning(f"⚠️ تم العثور على {len(os_hits)} تطابق(ات) ضمن {os_total:,} سجل في {os_src}:")
+          for h_item in os_hits:
+            render_html(
+                f"""
+                <div style="background:rgba(127,29,29,0.28);border:1px solid rgba(248,113,113,0.55);border-right:4px solid #ef4444;border-radius:10px;padding:10px 14px;margin-bottom:8px;" dir="rtl">
+                    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
+                        <strong style="color:#fecaca;font-size:0.95rem;">🚨 {html.escape(h_item['name'])}</strong>
+                        <span style="background:#991b1b;color:#fff;font-size:0.74rem;font-weight:800;padding:2px 9px;border-radius:999px;">SANCTIONED — OFAC SDN ({html.escape(h_item['schema'])})</span>
+                    </div>
+                    <div style="font-size:0.8rem;color:#e2e8f0;margin-top:4px;">
+                        الدول/الرموز: <span dir="ltr">{html.escape(h_item.get('countries') or 'غير محدد')}</span> •
+                        أسماء بديلة: {html.escape((h_item.get('aliases') or 'لا يوجد')[:180])}
+                    </div>
+                </div>
+                """
+            )
+        else:
+          st.success(f"✅ لا يوجد تطابق مسجل لـ «{os_query.strip()}» ضمن {os_total:,} سجل في {os_src}.")
+
+    with tab_recon:
+      with st.form("recon_domain_form", clear_on_submit=False):
+        col_rc_d, col_rc_b = st.columns([3.0, 1.0])
+        with col_rc_d:
+          rc_domain_in = st.text_input(
+              "أدخل اسم النطاق أو رابط الموقع للتحقق التقني:",
+              placeholder="مثال: hespress.com أو https://example.org",
+              key="rc_domain_input",
+          )
+        with col_rc_b:
+          st.markdown("<div style='height:26px;'></div>", unsafe_allow_html=True)
+          rc_submitted = st.form_submit_button("🛰️ فحص النطاق", type="primary", use_container_width=True)
+      if rc_submitted and rc_domain_in.strip():
+        with st.spinner("جاري فحص DNS وشهادة SSL وبيانات RDAP ومطابقة العقوبات..."):
+          rc_res = inspect_domain_recon(rc_domain_in.strip())
+        if rc_res.get("error"):
+          st.error(rc_res["error"])
+        else:
+          ips_txt = ", ".join(rc_res.get("ips") or []) or "غير متاح"
+          render_html(
+              f"""
+              <div style="background:rgba(9,28,34,0.9);border:1px solid rgba(45,212,191,0.4);border-radius:10px;padding:12px 14px;" dir="rtl">
+                  <div style="font-size:0.95rem;font-weight:900;color:#f3e5ab;margin-bottom:6px;">🌐 نتائج الفحص التقني للنطاق: <span dir="ltr">{html.escape(rc_res['host'])}</span></div>
+                  <div style="font-size:0.84rem;color:#e2e8f0;line-height:1.8;">
+                      • <b>عناوين IP (DNS):</b> <span dir="ltr">{html.escape(ips_txt)}</span><br/>
+                      • <b>جهة إصدار شهادة SSL:</b> {html.escape(rc_res['ssl_issuer'])} (تنتهي في: <span dir="ltr">{html.escape(rc_res['ssl_expires'])}</span>)<br/>
+                      • <b>الجهة المسجلة (RDAP/WHOIS):</b> {html.escape(rc_res['rdap_registrar'])}
+                  </div>
+              </div>
+              """
+          )
+          if rc_res.get("sanctions_hits"):
+            st.error(f"🚨 تنبيه: الجهة المسجلة تطابقت مع {len(rc_res['sanctions_hits'])} سجل في قائمة العقوبات OFAC SDN!")
+          else:
+            st.success("✅ لم يظهر أي تطابق للجهة المسجلة مع قوائم العقوبات الدولية.")
+
   # =====================================================================
   # استوديو التقرير اليومي (إصدار الساعة 21:00) وتصدير PDF / Word وجولة في الصحافة لتلغرام
   # =====================================================================
@@ -11023,7 +11760,7 @@ with col_main_feed:
 
     is_custom_rep = "مخصص" in rep_mode_choice
     active_filters_desc = (
-        f"القسم: {active_feed_title} | الدولة: {adv_country} | الموضوع: {adv_topic} | "
+        f"القسم: {active_feed_title} | الدولة: {adv_country} | الجهة: {adv_geo} | الموضوع: {adv_topic} | "
         f"المصدر: {adv_source} | الوقت: {adv_time}"
         + (f" | البحث: «{global_search_q.strip()}»" if global_search_q.strip() else "")
     )
