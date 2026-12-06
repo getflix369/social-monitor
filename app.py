@@ -3162,14 +3162,17 @@ def fetch_articles_from_db(use_cache: bool = True):
       for r in c.fetchall():
         d = dict(r)
         is_tgt = bool(d.get("is_custom_target", 0))
-        if d.get("category") != "رصد حر بالويب" and not is_strictly_judicial_and_clean(
+        if (
+            d.get("platform") != "تلغرام OSINT"
+            and d.get("category") not in ("رصد حر بالويب", "رصد تلغرام OSINT")
+            and not is_strictly_judicial_and_clean(
             d.get("title", ""),
             f"{d.get('summary', '')} {d.get('raw_snippet', '')}",
             d.get("url", ""),
             "",
             is_target=is_tgt,
             is_international=(d.get("platform") == "صحافة دولية"),
-        ):
+        )):
           continue
         if is_tgt and not belongs_to_any_custom_target(d, current_targets):
           continue
@@ -3249,7 +3252,7 @@ def load_credentials():
       "admin_pin": DEFAULT_ADMIN_PIN,
       "daily_report_enabled": True,
       "daily_report_hour": 21,
-      "osiris_telegram_channels": "hespress,le360ar,alyaoum24,medi1tv,aljazeera,france24_ar,skynewsarabia",
+      "osiris_telegram_channels": "AJABreaking,AlJazeera,skynewsarabia,france24_ar,BBCArabic,rtarabic,hespress,medi1tv",
       "enable_gdelt": True,
   }
   if os.path.exists(CREDENTIALS_FILE):
@@ -4245,7 +4248,32 @@ def scrape_open_web_keyword(
         entry["_open_web_kw"] = True
         items.append(entry)
 
-  # 2) مسار تكميلي فوري مرتب بالتاريخ (بدون Google News المؤرشف) مع فرض صارم لتاريخ النشر الفعلي
+  # 2) مسار OSIRIS المفتوح للبحث بالكلمات المفتاحية (GDELT العالمي الفوري + قنوات تلغرام OSINT)
+  if not is_stop_requested():
+    if progress_cb:
+      progress_cb(0.55, f"تشغيل محرك OSIRIS (GDELT + تلغرام OSINT) للبحث عن: {kw}")
+    try:
+      for entry in scrape_gdelt_live_events(kw, search_period, open_keyword_mode=True):
+        u = entry.get("url", "")
+        if u and u not in seen_urls:
+          seen_urls.add(u)
+          entry["category"] = "رصد حر بالويب"
+          entry["_open_web_kw"] = True
+          items.append(entry)
+    except Exception:
+      pass
+    try:
+      for entry in scrape_telegram_osint_channels(kw, search_period):
+        u = entry.get("url", "")
+        if u and u not in seen_urls:
+          seen_urls.add(u)
+          entry["category"] = "رصد حر بالويب"
+          entry["_open_web_kw"] = True
+          items.append(entry)
+    except Exception:
+      pass
+
+  # 3) مسار تكميلي فوري مرتب بالتاريخ (بدون Google News المؤرشف) مع فرض صارم لتاريخ النشر الفعلي
   if not is_stop_requested():
     if progress_cb:
       progress_cb(0.72, f"فحص التغطيات الحية المرتبة بالوقت ({search_period}): {kw}")
@@ -8801,13 +8829,14 @@ def _telegram_bot_updates_listener():
 # محرك OSIRIS المجاني: التحديد الجغرافي، رصد تلغرام OSINT، GDELT، وفحص OpenSanctions / RECON
 # =====================================================================
 DEFAULT_OSIRIS_TELEGRAM_CHANNELS = [
-    "hespress",
-    "le360ar",
-    "alyaoum24",
-    "medi1tv",
-    "aljazeera",
-    "france24_ar",
+    "AJABreaking",
+    "AlJazeera",
     "skynewsarabia",
+    "france24_ar",
+    "BBCArabic",
+    "rtarabic",
+    "hespress",
+    "medi1tv",
 ]
 
 MOROCCO_GEO_REGIONS = [
@@ -8973,41 +9002,58 @@ def _get_configured_osiris_tg_channels(cfg=None) -> list[str]:
 
 
 def _fetch_single_telegram_channel_osint(channel_handle: str, max_age_sec: int, keywords: str = "") -> list[dict]:
-  """سحب منشورات قناة تلغرام عامة عبر معاينة الويب t.me/s/<channel> بدون Bot Token أو MTProto."""
-  url = f"https://t.me/s/{channel_handle}"
-  items = []
-  try:
-    resp = _direct_http_get(url, timeout=12)
-    if not resp or getattr(resp, "status_code", 0) != 200:
-      return []
-    html_txt = resp.text or ""
-    if "tgme_widget_message" not in html_txt:
-      return []
-    soup = BeautifulSoup(html_txt, "html.parser")
-    msg_wraps = soup.select(".tgme_widget_message_wrap")
-    now_ts = time.time()
-    kw_tokens = [k.strip().lower() for k in re.split(r"[,،\s]+", keywords or "") if len(k.strip()) >= 2]
+  """سحب منشورات قناة تلغرام عامة عبر معاينة الويب t.me/s/<channel> مع دعم البحث الداخلي (?q=) والتصفح (?before=)."""
+  kw_clean = clean_display_text(keywords or "")
+  base_url = f"https://t.me/s/{channel_handle}"
+  if kw_clean:
+    urls_to_fetch = [f"{base_url}?q={urllib.parse.quote(kw_clean)}"]
+  else:
+    urls_to_fetch = [base_url]
 
-    for wrap in msg_wraps[-25:]:
+  items = []
+  seen_posts = set()
+  now_ts = time.time()
+  kw_tokens = [k.strip().lower() for k in re.split(r"[,،\s]+", kw_clean) if len(k.strip()) >= 2]
+
+  def _parse_tg_html(html_txt: str) -> tuple[list[dict], int | None]:
+    parsed = []
+    min_id = None
+    if not html_txt or "tgme_widget_message" not in html_txt:
+      return parsed, min_id
+    soup = BeautifulSoup(html_txt, "html.parser")
+    for wrap in soup.select(".tgme_widget_message_wrap"):
       msg_el = wrap.select_one(".tgme_widget_message")
       if not msg_el:
         continue
       data_post = (msg_el.get("data-post") or "").strip()
-      post_url = f"https://t.me/{data_post}" if data_post else url
+      if data_post and "/" in data_post:
+        try:
+          mid = int(data_post.split("/")[-1])
+          if min_id is None or mid < min_id:
+            min_id = mid
+        except Exception:
+          pass
+      post_url = f"https://t.me/{data_post}" if data_post else base_url
+      if post_url in seen_posts:
+        continue
 
       text_el = wrap.select_one(".tgme_widget_message_text")
       raw_text = clean_display_text(text_el.get_text(" ", strip=True) if text_el else "")
-      if not raw_text or len(raw_text) < 25:
+      if not raw_text or len(raw_text) < 20:
         continue
 
-      # استخراج التاريخ من time[datetime]
+      if any(bw in raw_text.lower() for bw in BLOCKED_INAPPROPRIATE_TERMS):
+        continue
+
       time_el = wrap.select_one("time[datetime]")
       dt_iso = (time_el.get("datetime") or "").strip() if time_el else ""
       pub_str, pub_ts = extract_date_from_url_or_text(post_url, dt_iso, dt_iso, fallback_offset_sec=1800)
       if max_age_sec > 0 and (now_ts - pub_ts) > max_age_sec:
         continue
 
-      # استخراج صورة المنشور إن وجدت
+      if kw_tokens and not any(kt in raw_text.lower() for kt in kw_tokens):
+        continue
+
       img_url = ""
       photo_el = wrap.select_one(".tgme_widget_message_photo_wrap")
       if photo_el and photo_el.get("style"):
@@ -9015,25 +9061,22 @@ def _fetch_single_telegram_channel_osint(channel_handle: str, max_age_sec: int, 
         if m_bg:
           img_url = m_bg.group(1)
 
-      if kw_tokens and not any(kt in raw_text.lower() for kt in kw_tokens):
-        continue
-
-      is_intl_ch = channel_handle.lower() in ("aljazeera", "france24_ar", "skynewsarabia", "rtarabic", "bbcnewsarabic")
-      if not is_strictly_judicial_and_clean(
-          raw_text[:140], raw_text, post_url, keywords, is_target=False, is_international=is_intl_ch
-      ):
-        continue
-
+      seen_posts.add(post_url)
       first_line = raw_text.split("\n")[0].strip()
       title_cand = first_line[:140] if len(first_line) > 15 else raw_text[:140]
       geo_reg, geo_cit, geo_cnt = geoparse_article_location(
           title_cand, raw_text, post_url, f"Telegram @{channel_handle}", "تلغرام OSINT"
       )
-      items.append({
+      is_jud = is_strictly_judicial_and_clean(
+          title_cand, raw_text, post_url, "", is_target=False, is_international=True
+      )
+      parsed.append({
           "title": title_cand,
           "url": post_url,
           "source_name": f"Telegram @{channel_handle}",
           "platform": "تلغرام OSINT",
+          "category": "شؤون قضائية ومحاكم" if is_jud else "رصد تلغرام OSINT",
+          "relevance_score": 92 if is_jud else 82,
           "pub_date": pub_str,
           "pub_timestamp": pub_ts,
           "raw_snippet": raw_text[:900],
@@ -9042,19 +9085,43 @@ def _fetch_single_telegram_channel_osint(channel_handle: str, max_age_sec: int, 
           "geo_city": geo_cit,
           "geo_country": geo_cnt,
       })
+    return parsed, min_id
+
+  try:
+    for u_fetch in urls_to_fetch:
+      resp = _direct_http_get(u_fetch, timeout=12)
+      if not resp or getattr(resp, "status_code", 0) != 200:
+        try:
+          resp = requests.get(u_fetch, headers=LIVE_FETCH_HEADERS, timeout=10)
+        except Exception:
+          resp = None
+      if not resp or getattr(resp, "status_code", 0) != 200:
+        continue
+      batch1, min_id = _parse_tg_html(resp.text or "")
+      items.extend(batch1)
+      # إذا لم يكن هناك بحث بكلمة مفتاحية وكان هناك منشورات أقدم، نجلب صفحة إضافية عبر ?before=
+      if not kw_clean and min_id and min_id > 1 and len(items) < 25:
+        try:
+          r2 = _direct_http_get(f"{base_url}?before={min_id}", timeout=10)
+          if r2 and getattr(r2, "status_code", 0) == 200:
+            batch2, _ = _parse_tg_html(r2.text or "")
+            items.extend(batch2)
+        except Exception:
+          pass
   except Exception:
     pass
   return items
 
 
 def scrape_telegram_osint_channels(keywords="", period="آخر 7 أيام", progress_cb=None, channels=None) -> list[dict]:
-  """رصد قنوات تلغرام المفتوحة بالتوازي (بدون مفاتيح API) على غرار طبقة OSIRIS Telegram OSINT."""
+  """رصد قنوات تلغرام المفتوحة بالتوازي + اكتشاف منشورات تلغرام العامة للكلمات المفتاحية (OSIRIS OSINT)."""
   ch_list = channels or _get_configured_osiris_tg_channels()
   max_age_sec = int((SEARCH_PERIOD_MAP.get(period) or {}).get("sec", 7 * 86400))
   collected = []
+  seen_urls = set()
   if progress_cb:
     progress_cb(0.1, f"جاري رصد {len(ch_list)} قناة تلغرام مفتوحة (t.me/s)...")
-  with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, max(1, len(ch_list)))) as ex:
+  with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, max(1, len(ch_list)))) as ex:
     futs = {ex.submit(_fetch_single_telegram_channel_osint, ch, max_age_sec, keywords): ch for ch in ch_list}
     done_cnt = 0
     for fut in concurrent.futures.as_completed(futs):
@@ -9062,28 +9129,67 @@ def scrape_telegram_osint_channels(keywords="", period="آخر 7 أيام", prog
         break
       done_cnt += 1
       try:
-        res = fut.result()
-        if res:
-          collected.extend(res)
+        for it in fut.result() or []:
+          if it.get("url") and it["url"] not in seen_urls:
+            seen_urls.add(it["url"])
+            collected.append(it)
       except Exception:
         pass
       if progress_cb:
-        progress_cb(0.1 + 0.85 * (done_cnt / max(1, len(ch_list))), f"تم فحص قناة @{futs[fut]} ({done_cnt}/{len(ch_list)})")
+        progress_cb(0.1 + 0.75 * (done_cnt / max(1, len(ch_list))), f"تم فحص قناة @{futs[fut]} ({done_cnt}/{len(ch_list)})")
+
+  # عند البحث بكلمة مفتاحية: توسيع الاكتشاف ليشمل أي قناة تلغرام عامة عبر محرك البحث
+  kw_clean = clean_display_text(keywords or "")
+  if kw_clean and DDGS is not None and not is_stop_requested():
+    try:
+      if progress_cb:
+        progress_cb(0.88, f"توسيع بحث تلغرام OSINT عبر الشبكة المفتوحة عن: {kw_clean}")
+      with DDGS() as ddgs:
+        for res in ddgs.text(f"site:t.me {kw_clean}", max_results=12) or []:
+          u_tg = str(res.get("href") or res.get("link") or "").strip()
+          t_tg = clean_display_text(res.get("title") or "")
+          b_tg = clean_display_text(res.get("body") or res.get("snippet") or "")
+          if not u_tg or "t.me/" not in u_tg or u_tg in seen_urls:
+            continue
+          seen_urls.add(u_tg)
+          pub_str, pub_ts = extract_date_from_url_or_text(u_tg, b_tg, "", fallback_offset_sec=3600)
+          geo_reg, geo_cit, geo_cnt = geoparse_article_location(t_tg, b_tg, u_tg, "Telegram OSINT", "تلغرام OSINT")
+          collected.append({
+              "title": t_tg or b_tg[:120],
+              "url": u_tg,
+              "source_name": "Telegram OSINT Discovery",
+              "platform": "تلغرام OSINT",
+              "category": "رصد تلغرام OSINT",
+              "relevance_score": 85,
+              "pub_date": pub_str,
+              "pub_timestamp": pub_ts,
+              "raw_snippet": b_tg[:900],
+              "image_url": "",
+              "geo_region": geo_reg,
+              "geo_city": geo_cit,
+              "geo_country": geo_cnt,
+          })
+    except Exception:
+      pass
   return collected
 
 
-def scrape_gdelt_live_events(keywords="", period="آخر 7 أيام", progress_cb=None) -> list[dict]:
+def scrape_gdelt_live_events(keywords="", period="آخر 7 أيام", progress_cb=None, open_keyword_mode: bool = False) -> list[dict]:
   """رصد الأحداث والأخبار العالمية الفورية عبر واجهة GDELT Project 2.0 المجانية (بدون مفتاح API)."""
   if progress_cb:
     progress_cb(0.15, "جاري استعلام بوابة GDELT للأحداث العالمية الفورية...")
   max_age_sec = int((SEARCH_PERIOD_MAP.get(period) or {}).get("sec", 7 * 86400))
-  timespan = "24h" if max_age_sec <= 86400 else ("3d" if max_age_sec <= 3 * 86400 else "7d")
-  queries = [
-      '(Morocco OR Maroc) (justice OR court OR tribunal OR judiciary OR law OR extradition)',
-      '("International Court of Justice" OR "Cour internationale de justice" OR "Cour pénale internationale")',
-  ]
-  if keywords and keywords.strip():
-    queries.insert(0, f'({keywords.strip()}) (Morocco OR justice OR court OR law)')
+  timespan = "24h" if max_age_sec <= 86400 else ("3d" if max_age_sec <= 3 * 86400 else ("7d" if max_age_sec <= 7 * 86400 else "1m"))
+  kw_clean = clean_display_text(keywords or "")
+  if open_keyword_mode and kw_clean:
+    queries = [f'"{kw_clean}"' if " " in kw_clean else kw_clean]
+  else:
+    queries = [
+        '(Morocco OR Maroc) (justice OR court OR tribunal OR judiciary OR law OR extradition)',
+        '("International Court of Justice" OR "Cour internationale de justice" OR "Cour pénale internationale")',
+    ]
+    if kw_clean:
+      queries.insert(0, f'({kw_clean}) (Morocco OR justice OR court OR law)')
 
   collected = []
   seen_u = set()
@@ -9099,7 +9205,7 @@ def scrape_gdelt_live_events(keywords="", period="آخر 7 أيام", progress_c
               "mode": "ArtList",
               "format": "json",
               "sort": "DateDesc",
-              "maxrecords": "25",
+              "maxrecords": "30",
               "timespan": timespan,
           })
       )
@@ -9118,7 +9224,7 @@ def scrape_gdelt_live_events(keywords="", period="آخر 7 أيام", progress_c
         pub_str, pub_ts = extract_date_from_url_or_text(u, seen_dt, seen_dt, fallback_offset_sec=1800)
         if max_age_sec > 0 and (now_ts - pub_ts) > max_age_sec:
           continue
-        if not is_strictly_judicial_and_clean(t, t, u, keywords, is_target=False, is_international=True):
+        if not open_keyword_mode and not is_strictly_judicial_and_clean(t, t, u, keywords, is_target=False, is_international=True):
           continue
         geo_reg, geo_cit, geo_cnt = geoparse_article_location(t, str(art.get("sourcecountry") or ""), u, domain, "صحافة دولية")
         collected.append({
@@ -9126,6 +9232,7 @@ def scrape_gdelt_live_events(keywords="", period="آخر 7 أيام", progress_c
             "url": u,
             "source_name": f"GDELT • {domain}",
             "platform": "صحافة دولية",
+            "category": "رصد حر بالويب" if open_keyword_mode else "قضاء دولي",
             "pub_date": pub_str,
             "pub_timestamp": pub_ts,
             "raw_snippet": f"{t} ({art.get('sourcecountry', '')})",
@@ -9385,8 +9492,13 @@ def quick_process_and_save(
     is_tgt = bool(is_target_run or it.get("is_custom_target"))
     if not u or not t:
       continue
-    if not open_web_keyword and not is_strictly_judicial_and_clean(
-        t, s_raw, u, kw_filter if not is_tgt else "", is_target=is_tgt
+    p_scope_pre = it.get("platform", "الصحف")
+    if p_scope_pre == "تلغرام OSINT":
+      if any(bw in f"{t} {s_raw} {u}".lower() for bw in BLOCKED_INAPPROPRIATE_TERMS):
+        continue
+    elif not open_web_keyword and not is_strictly_judicial_and_clean(
+        t, s_raw, u, kw_filter if not is_tgt else "", is_target=is_tgt,
+        is_international=(p_scope_pre == "صحافة دولية"),
     ):
       continue
     if is_tgt and not belongs_to_any_custom_target(it, current_targets):
