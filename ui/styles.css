@@ -1,0 +1,760 @@
+@import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&family=Tajawal:wght@500;700;800&display=swap');
+
+:root {
+    --bg-primary: #061318;
+    --bg-secondary: #0b2027;
+    --bg-card: rgba(11, 32, 39, 0.88);
+    --bg-field: #091a20;
+    --bg-dropdown: #08181e;
+    --gold-primary: #d4af37;
+    --gold-light: #f3e5ab;
+    --emerald-accent: #10b981;
+    --teal-accent: #14b8a6;
+    --text-bright: #ffffff;
+    --text-main: #f8fafc;
+    --text-sub: #cbd5e1;
+    --border-gold: rgba(212, 175, 55, 0.36);
+    --border-teal: rgba(20, 184, 166, 0.34);
+    color-scheme: dark !important;
+}
+
+*, *::before, *::after {
+    box-sizing: border-box;
+}
+
+html, body, .stApp, .main,
+[data-testid="stAppViewContainer"],
+[data-testid="stHeader"],
+[data-testid="stMarkdownContainer"],
+[data-testid="stVerticalBlock"],
+[data-baseweb="tab-panel"],
+[class*="st-emotion-cache"] {
+    font-family: 'Cairo', 'Tajawal', sans-serif !important;
+    direction: rtl !important;
+    text-align: right !important;
+    color: var(--text-main) !important;
+}
+
+[data-testid="stHeader"] {
+    background: transparent !important;
+}
+
+.stApp,
+[data-testid="stAppViewContainer"] {
+    background:
+        radial-gradient(circle at 12% 10%, rgba(20, 184, 166, 0.14) 0%, transparent 40%),
+        radial-gradient(circle at 88% 18%, rgba(212, 175, 55, 0.11) 0%, transparent 38%),
+        linear-gradient(160deg, #071920 0%, #051116 55%, #030a0e 100%) !important;
+    color: var(--text-main) !important;
+    overflow-x: hidden !important;
+}
+
+.block-container {
+    padding-top: 1rem !important;
+    padding-bottom: 2.4rem !important;
+    padding-left: clamp(0.8rem, 2vw, 1.8rem) !important;
+    padding-right: clamp(0.8rem, 2vw, 1.8rem) !important;
+    max-width: 98% !important;
+    width: 98% !important;
+    direction: rtl !important;
+    text-align: right !important;
+}
+
+/* إخفاء الشريط الجانبي الافتراضي الضيق لـ Streamlit لاعتماد تخطيط 25% / 75% الثابت داخل الصفحة */
+section[data-testid="stSidebar"],
+[data-testid="collapsedControl"],
+[data-testid="stSidebarCollapsedControl"] {
+    display: none !important;
+}
+
+div[data-testid="stHorizontalBlock"] {
+    direction: rtl !important;
+    align-items: flex-start !important;
+    gap: 20px !important;
+}
+
+/* =====================================================================
+   علاج جذري وشامل للقوائم المنسدلة وحقول الإدخال (قبل الفتح وبعد الفتح)
+   ===================================================================== */
+div[data-testid="stSelectbox"] label,
+div[data-testid="stSelectbox"] label p,
+div[data-testid="stTextInput"] label,
+div[data-testid="stTextInput"] label p,
+div[data-testid="stFileUploader"] label,
+div[data-testid="stFileUploader"] label p,
+label[data-testid="stWidgetLabel"] p {
+    color: #f3e5ab !important;
+    font-size: 0.92rem !important;
+    font-weight: 800 !important;
+    margin-bottom: 4px !important;
+}
+
+/* صندوق القائمة المنسدلة قبل فتحها (Closed Selectbox) + حقول الإدخال بأعلى أولوية ممكنة */
+html body .stApp [data-testid="stTextInputRootElement"],
+html body .stApp [data-testid="stTextInputRootElement"] > div,
+html body .stApp [data-testid="stTextInputRootElement"] > div > div,
+html body .stApp div[data-testid="stTextInput"] > div,
+html body .stApp div[data-testid="stTextInput"] > div > div,
+html body .stApp div[data-testid="stTextInput"] > div > div > div,
+html body .stApp div[data-baseweb="select"],
+html body .stApp div[data-baseweb="select"] > div,
+html body .stApp div[data-baseweb="select"] > div > div,
+html body .stApp div[data-baseweb="select"] > div > div > div,
+html body .stApp div[data-testid="stSelectbox"] > div,
+html body .stApp div[data-testid="stSelectbox"] div[data-baseweb="select"],
+html body .stApp div[data-testid="stSelectbox"] div[data-baseweb="select"] > div,
+html body .stApp div[data-testid="stSelectbox"] div[data-baseweb="select"] > div > div,
+html body .stApp div[data-baseweb="input"],
+html body .stApp div[data-baseweb="input"] > div,
+html body .stApp div[data-baseweb="base-input"],
+html body .stApp div[data-baseweb="base-input"] > div {
+    background: linear-gradient(145deg, #0b2229 0%, #07161b 100%) !important;
+    background-color: #091c22 !important;
+    border: 1.5px solid rgba(212, 175, 55, 0.42) !important;
+    border-radius: 12px !important;
+    min-height: 48px !important;
+    color: #ffffff !important;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.06) !important;
+    direction: rtl !important;
+    text-align: right !important;
+}
+
+div[data-baseweb="select"] > div:hover,
+div[data-baseweb="input"] > div:hover,
+div[data-baseweb="select"] > div:focus-within,
+div[data-baseweb="input"] > div:focus-within {
+    border-color: #d4af37 !important;
+    box-shadow: 0 0 0 2px rgba(212, 175, 55, 0.22), 0 6px 18px rgba(0, 0, 0, 0.45) !important;
+}
+
+/* النص المعروض داخل القائمة المنسدلة قبل فتحها: أبيض ناصع وواضح بدون أي خلفية بيضاء داخلية */
+div[data-baseweb="select"] *,
+div[data-testid="stSelectbox"] div[data-baseweb="select"] span,
+div[data-testid="stSelectbox"] div[data-baseweb="select"] div {
+    background: transparent !important;
+    background-color: transparent !important;
+    color: #ffffff !important;
+    -webkit-text-fill-color: #ffffff !important;
+    font-family: 'Cairo', sans-serif !important;
+    font-size: 0.95rem !important;
+    font-weight: 800 !important;
+    white-space: normal !important;
+    overflow: visible !important;
+    text-overflow: unset !important;
+    opacity: 1 !important;
+}
+
+div[data-baseweb="select"] svg {
+    fill: #d4af37 !important;
+    color: #d4af37 !important;
+}
+
+/* القائمة المنسدلة بعد فتحها (Opened Dropdown Portal / Popover / Listbox) */
+html body div[data-baseweb="popover"],
+html body div[data-baseweb="popover"] > div,
+html body div[data-baseweb="popover"] > div > div,
+html body div[data-baseweb="menu"],
+html body ul[data-testid="stSelectboxVirtualDropdown"],
+html body div[data-testid="stSelectboxVirtualDropdown"],
+html body ul[role="listbox"],
+html body div[role="listbox"] {
+    background: #081b21 !important;
+    background-color: #081b21 !important;
+    border: 1.5px solid rgba(212, 175, 55, 0.55) !important;
+    border-radius: 14px !important;
+    box-shadow: 0 18px 40px rgba(0, 0, 0, 0.78) !important;
+    padding: 6px !important;
+    direction: rtl !important;
+    text-align: right !important;
+}
+
+/* عناصر وخيارات القائمة المفتوحة: خط أبيض ناصع وعريض واضح تماماً فوق الخلفية الزمردية الداكنة */
+div[data-baseweb="popover"] li,
+div[data-baseweb="popover"] [role="option"],
+div[data-baseweb="menu"] li,
+ul[data-testid="stSelectboxVirtualDropdown"] li,
+li[role="option"] {
+    background: rgba(13, 37, 45, 0.65) !important;
+    background-color: rgba(13, 37, 45, 0.65) !important;
+    color: #ffffff !important;
+    -webkit-text-fill-color: #ffffff !important;
+    font-family: 'Cairo', sans-serif !important;
+    font-size: 0.94rem !important;
+    font-weight: 800 !important;
+    padding: 10px 14px !important;
+    margin-bottom: 4px !important;
+    border-radius: 10px !important;
+    border: 1px solid rgba(255, 255, 255, 0.05) !important;
+    direction: rtl !important;
+    text-align: right !important;
+    white-space: normal !important;
+    line-height: 1.45 !important;
+    opacity: 1 !important;
+}
+
+div[data-baseweb="popover"] li *,
+div[data-baseweb="popover"] [role="option"] *,
+div[data-baseweb="menu"] li *,
+ul[data-testid="stSelectboxVirtualDropdown"] li *,
+li[role="option"] * {
+    background: transparent !important;
+    background-color: transparent !important;
+    color: #ffffff !important;
+    -webkit-text-fill-color: #ffffff !important;
+    font-family: 'Cairo', sans-serif !important;
+    font-weight: 800 !important;
+    opacity: 1 !important;
+}
+
+/* تمييز الخيار عند التمرير بالماوس أو الاختيار باللون الذهبي والزمردي */
+div[data-baseweb="popover"] li:hover,
+div[data-baseweb="popover"] [role="option"]:hover,
+ul[data-testid="stSelectboxVirtualDropdown"] li:hover,
+li[role="option"]:hover,
+li[role="option"][aria-selected="true"] {
+    background: linear-gradient(135deg, rgba(20, 184, 166, 0.32) 0%, rgba(212, 175, 55, 0.24) 100%) !important;
+    border-color: rgba(212, 175, 55, 0.65) !important;
+}
+
+li[role="option"][aria-selected="true"] *,
+li[role="option"]:hover * {
+    color: #f3e5ab !important;
+    -webkit-text-fill-color: #f3e5ab !important;
+}
+
+/* حقول النصوص والكلمات المفتاحية والمفاتيح السرية — ظهور فوري وواضح 100% أثناء الكتابة */
+html body .stApp input,
+html body .stApp textarea,
+html body .stApp input[type="text"],
+html body .stApp input[type="password"],
+html body .stApp input[type="search"],
+html body .stApp div[data-baseweb="input"] input,
+html body .stApp div[data-baseweb="base-input"] input,
+html body .stApp div[data-testid="stTextInputRootElement"] input,
+html body .stApp div[data-testid="stTextInput"] input {
+    background: #07171d !important;
+    background-color: #07171d !important;
+    color: #ffffff !important;
+    -webkit-text-fill-color: #ffffff !important;
+    caret-color: #f3e5ab !important;
+    font-family: 'Cairo', sans-serif !important;
+    font-size: 15px !important;
+    font-weight: 700 !important;
+    line-height: normal !important;
+    height: auto !important;
+    min-height: 42px !important;
+    padding: 10px 14px !important;
+    opacity: 1 !important;
+    visibility: visible !important;
+    text-shadow: none !important;
+    -webkit-background-clip: border-box !important;
+    background-clip: border-box !important;
+    direction: rtl !important;
+    text-align: right !important;
+    z-index: 2 !important;
+}
+
+html body .stApp div[data-testid="InputInstructions"] {
+    display: none !important;
+}
+
+input::placeholder,
+textarea::placeholder {
+    color: #94a3b8 !important;
+    -webkit-text-fill-color: #94a3b8 !important;
+    opacity: 0.85 !important;
+}
+
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus,
+input:-webkit-autofill:active {
+    -webkit-box-shadow: 0 0 0 40px #091c22 inset !important;
+    -webkit-text-fill-color: #ffffff !important;
+    caret-color: #d4af37 !important;
+}
+
+/* زر إظهار/إخفاء كلمة المرور داخل حقول المفاتيح */
+div[data-baseweb="input"] button,
+div[data-baseweb="base-input"] button,
+div[data-testid="stTextInput"] button {
+    background: transparent !important;
+    background-color: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+    color: #d4af37 !important;
+    min-height: 28px !important;
+    width: auto !important;
+    padding: 0 8px !important;
+}
+
+/* صناديق الأكورديون (Expander) والنماذج */
+details[data-testid="stExpander"],
+div[data-testid="stExpander"],
+div[data-testid="stForm"],
+section[data-testid="stFileUploaderDropzone"],
+div[data-testid="stFileUploader"] section {
+    background: rgba(9, 28, 34, 0.88) !important;
+    background-color: #091c22 !important;
+    border: 1px solid rgba(212, 175, 55, 0.32) !important;
+    border-radius: 14px !important;
+    color: #ffffff !important;
+}
+
+details[data-testid="stExpander"] summary,
+div[data-testid="stExpander"] summary {
+    background: rgba(13, 39, 47, 0.78) !important;
+    border-radius: 12px !important;
+    padding: 10px 14px !important;
+    color: #f3e5ab !important;
+    font-weight: 800 !important;
+}
+
+details[data-testid="stExpander"] summary *,
+div[data-testid="stExpander"] summary * {
+    color: #f3e5ab !important;
+    font-weight: 800 !important;
+}
+
+/* =====================================================================
+   الهيدر المؤسساتي والبطاقات والإحصائيات والأزرار
+   ===================================================================== */
+.hero-glass {
+    background: linear-gradient(135deg, rgba(11, 36, 44, 0.95) 0%, rgba(7, 22, 28, 0.92) 100%);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+    border: 1px solid rgba(212, 175, 55, 0.42);
+    border-right: 5px solid #d4af37;
+    border-radius: 18px;
+    padding: clamp(14px, 2vw, 20px) clamp(16px, 2.5vw, 28px);
+    margin-bottom: 18px;
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px;
+    direction: rtl !important;
+    text-align: right !important;
+}
+
+.hero-title {
+    font-size: clamp(1.3rem, 2.6vw, 1.85rem);
+    font-weight: 900;
+    background: linear-gradient(90deg, #f3e5ab 0%, #d4af37 50%, #34d399 100%);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    margin: 0;
+    line-height: 1.35;
+}
+
+.status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    background: rgba(16, 185, 129, 0.16);
+    border: 1px solid rgba(52, 211, 153, 0.45);
+    color: #6ee7b7;
+    padding: 6px 14px;
+    border-radius: 999px;
+    font-size: clamp(0.76rem, 1.4vw, 0.86rem);
+    font-weight: 800;
+    direction: rtl !important;
+}
+
+.pulse-dot {
+    width: 9px;
+    height: 9px;
+    min-width: 9px;
+    background: #10b981;
+    border-radius: 50%;
+    box-shadow: 0 0 10px #10b981;
+    animation: pulseGlow 1.6s infinite ease-in-out;
+}
+
+@keyframes pulseGlow {
+    0%, 100% { transform: scale(1); opacity: 1; }
+    50% { transform: scale(1.35); opacity: 0.55; }
+}
+
+.sidebar-section-card {
+    background: linear-gradient(145deg, rgba(11, 36, 44, 0.95) 0%, rgba(7, 22, 28, 0.92) 100%) !important;
+    border: 1px solid rgba(212, 175, 55, 0.4) !important;
+    border-right: 4px solid #d4af37 !important;
+    border-radius: 16px !important;
+    padding: 14px 16px !important;
+    margin-bottom: 14px !important;
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.4) !important;
+    direction: rtl !important;
+    text-align: right !important;
+}
+
+.sidebar-section-title {
+    font-size: 1.05rem;
+    font-weight: 900;
+    color: #f3e5ab !important;
+    margin-bottom: 4px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.sidebar-section-sub {
+    font-size: 0.82rem;
+    color: #cbd5e1 !important;
+    line-height: 1.45;
+}
+
+.active-feed-banner {
+    background: linear-gradient(135deg, rgba(13, 42, 50, 0.94) 0%, rgba(8, 25, 31, 0.94) 100%);
+    border: 1px solid rgba(212, 175, 55, 0.42);
+    border-right: 5px solid #d4af37;
+    border-radius: 14px;
+    padding: 12px 18px;
+    margin: 10px 0 14px 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+    direction: rtl !important;
+    text-align: right !important;
+}
+
+/* الأزرار العامة وأزرار التشغيل والإيقاف */
+.stApp button[kind="secondary"],
+.stApp button[kind="primary"],
+.stApp [data-testid="stBaseButton-secondary"],
+.stApp [data-testid="baseButton-secondary"],
+.stApp [data-testid="stBaseButton-primary"],
+.stApp [data-testid="baseButton-primary"],
+div.stButton > button,
+div[data-testid="stButton"] > button,
+div.stDownloadButton > button,
+div[data-testid="stFormSubmitButton"] > button {
+    width: 100% !important;
+    min-height: 44px !important;
+    background: linear-gradient(135deg, #0d2932 0%, #081b21 100%) !important;
+    background-color: #0b2229 !important;
+    color: #ffffff !important;
+    border: 1px solid rgba(212, 175, 55, 0.42) !important;
+    border-radius: 12px !important;
+    padding: 0.48rem 0.75rem !important;
+    font-family: 'Cairo', sans-serif !important;
+    font-weight: 800 !important;
+    font-size: 0.93rem !important;
+    box-shadow: 0 5px 15px rgba(0, 0, 0, 0.35) !important;
+    transition: all 0.2s ease !important;
+}
+
+.stApp button *,
+div.stButton > button *,
+div[data-testid="stButton"] > button *,
+div.stDownloadButton > button *,
+div[data-testid="stFormSubmitButton"] > button * {
+    color: #ffffff !important;
+    font-family: 'Cairo', sans-serif !important;
+    font-weight: 800 !important;
+}
+
+div.stButton > button:hover,
+div[data-testid="stButton"] > button:hover,
+div.stDownloadButton > button:hover,
+div[data-testid="stFormSubmitButton"] > button:hover {
+    transform: translateY(-1px) !important;
+    border-color: #d4af37 !important;
+    box-shadow: 0 8px 22px rgba(212, 175, 55, 0.25) !important;
+}
+
+/* زر تشغيل الرصد باللون الزمردي الفاخر */
+[class*="st-key-sidebar_start_scan_btn"] button,
+.stApp button[kind="primary"],
+.stApp [data-testid="stBaseButton-primary"] {
+    background: linear-gradient(135deg, #059669 0%, #047857 100%) !important;
+    border: 1.5px solid #6ee7b7 !important;
+    color: #ffffff !important;
+    box-shadow: 0 6px 18px rgba(16, 185, 129, 0.35) !important;
+}
+
+/* زر إيقاف الرصد باللون القرمزي المتناسق */
+[class*="st-key-sidebar_stop_scan_btn"] button {
+    background: linear-gradient(135deg, rgba(185, 28, 28, 0.85) 0%, rgba(127, 29, 29, 0.92) 100%) !important;
+    border: 1.5px solid rgba(252, 165, 165, 0.65) !important;
+    color: #ffffff !important;
+}
+
+/* شريط الإحصائيات */
+.metrics-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
+    gap: 10px;
+    margin: 6px 0 16px 0;
+    direction: rtl !important;
+}
+
+.metric-glass {
+    background: linear-gradient(145deg, rgba(11, 35, 43, 0.92) 0%, rgba(7, 22, 28, 0.88) 100%);
+    border: 1px solid rgba(212, 175, 55, 0.28);
+    border-radius: 14px;
+    padding: 12px 10px;
+    text-align: center !important;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.32);
+}
+
+.metric-num {
+    font-size: clamp(1.3rem, 2.1vw, 1.65rem);
+    font-weight: 900;
+    color: #f3e5ab;
+    line-height: 1.2;
+    text-align: center !important;
+}
+
+.metric-lbl {
+    font-size: clamp(0.76rem, 1.2vw, 0.85rem);
+    color: #cbd5e1;
+    font-weight: 700;
+    margin-top: 3px;
+    text-align: center !important;
+}
+
+/* بطاقات الأخبار الاحترافية */
+.news-card {
+    background: linear-gradient(145deg, rgba(11, 35, 43, 0.95) 0%, rgba(7, 22, 28, 0.90) 100%);
+    border: 1px solid rgba(212, 175, 55, 0.26);
+    border-right: 5px solid #d4af37;
+    border-radius: 16px;
+    padding: clamp(15px, 2vw, 22px);
+    margin-bottom: 14px;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
+    transition: transform 0.2s ease, border-color 0.2s ease;
+    word-wrap: break-word;
+    overflow-wrap: anywhere;
+    direction: rtl !important;
+    text-align: right !important;
+}
+
+.news-card:hover {
+    transform: translateY(-2px);
+    border-color: rgba(212, 175, 55, 0.65);
+}
+
+.news-card.plat-press { border-right-color: #10b981; }
+.news-card.plat-intl { border-right-color: #d4af37; }
+.news-card.plat-fb { border-right-color: #38bdf8; }
+.news-card.plat-x { border-right-color: #e2e8f0; }
+.news-card.plat-yt { border-right-color: #f87171; }
+.news-card.plat-other { border-right-color: #c084fc; }
+
+.news-card-layout {
+    display: flex !important;
+    flex-direction: row !important;
+    align-items: flex-start !important;
+    justify-content: flex-start !important;
+    gap: 18px !important;
+    direction: rtl !important;
+    text-align: right !important;
+    width: 100% !important;
+}
+
+.news-thumb-box {
+    width: 195px;
+    min-width: 195px;
+    height: 132px;
+    border-radius: 12px;
+    overflow: hidden;
+    border: 1px solid rgba(212, 175, 55, 0.35);
+    background: #061318;
+    flex-shrink: 0;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+}
+
+.news-thumb-img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+.news-body-col {
+    flex: 1 1 auto !important;
+    min-width: 0 !important;
+    direction: rtl !important;
+    text-align: right !important;
+}
+
+.news-dates-row {
+    display: flex !important;
+    flex-wrap: wrap !important;
+    align-items: center !important;
+    justify-content: flex-start !important;
+    gap: 8px !important;
+    margin: 7px 0 10px 0 !important;
+    direction: rtl !important;
+    text-align: right !important;
+}
+
+.date-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    background: rgba(6, 19, 24, 0.88);
+    border: 1px solid rgba(212, 175, 55, 0.32);
+    color: #f1f5f9;
+    padding: 3px 11px;
+    border-radius: 999px;
+    font-size: clamp(0.75rem, 1.2vw, 0.83rem);
+    font-weight: 700;
+    direction: rtl !important;
+}
+
+.badge-plat {
+    padding: 3px 12px;
+    border-radius: 999px;
+    font-weight: 800;
+    font-size: 0.79rem;
+    background: rgba(212, 175, 55, 0.16);
+    color: #f3e5ab;
+    border: 1px solid rgba(212, 175, 55, 0.42);
+    display: inline-block;
+}
+
+.badge-target {
+    padding: 3px 11px;
+    border-radius: 999px;
+    font-weight: 800;
+    font-size: 0.76rem;
+    background: rgba(16, 185, 129, 0.2);
+    color: #6ee7b7;
+    border: 1px solid rgba(16, 185, 129, 0.45);
+    display: inline-block;
+}
+
+.news-title {
+    font-size: clamp(1.04rem, 1.8vw, 1.2rem);
+    font-weight: 900;
+    color: #ffffff;
+    margin: 6px 0 6px 0;
+    line-height: 1.55;
+    direction: rtl !important;
+    text-align: right !important;
+}
+
+.news-summary-box {
+    background: rgba(5, 16, 20, 0.72);
+    border-right: 3px solid #d4af37;
+    border-radius: 10px;
+    padding: 10px 14px;
+    margin-bottom: 10px;
+    font-size: clamp(0.89rem, 1.45vw, 0.97rem);
+    color: #f1f5f9;
+    line-height: 1.75;
+    direction: rtl !important;
+    text-align: right !important;
+}
+
+.news-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: rgba(212, 175, 55, 0.16);
+    border: 1px solid rgba(212, 175, 55, 0.45);
+    color: #f3e5ab !important;
+    text-decoration: none !important;
+    padding: 6px 15px;
+    border-radius: 10px;
+    font-size: 0.84rem;
+    font-weight: 800;
+    direction: rtl !important;
+}
+
+.news-link:hover {
+    background: rgba(212, 175, 55, 0.3);
+}
+
+.radar-panel {
+    background: rgba(8, 25, 31, 0.92);
+    border: 1px solid rgba(212, 175, 55, 0.45);
+    border-radius: 16px;
+    padding: 14px 18px;
+    margin: 10px 0 14px 0;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+    direction: rtl !important;
+    text-align: right !important;
+}
+
+.radar-scanner {
+    width: 54px;
+    height: 54px;
+    min-width: 54px;
+    border-radius: 50%;
+    position: relative;
+    background: radial-gradient(circle, rgba(212, 175, 55, 0.2) 20%, transparent 21%), #051116;
+    border: 2px solid #d4af37;
+    overflow: hidden;
+}
+
+.radar-scanner::before {
+    content: "";
+    position: absolute;
+    inset: -50%;
+    background: conic-gradient(from 0deg, transparent 55%, rgba(212, 175, 55, 0.85) 100%);
+    animation: radarSpin 1.3s linear infinite;
+}
+
+@keyframes radarSpin {
+    0% { transform: rotate(0deg); }
+    100% { transform: rotate(360deg); }
+}
+
+.done-banner {
+    background: linear-gradient(135deg, rgba(6, 95, 70, 0.92) 0%, rgba(4, 120, 87, 0.85) 100%);
+    border: 1px solid rgba(110, 231, 183, 0.6);
+    border-radius: 14px;
+    padding: 11px 18px;
+    margin: 8px 0 14px 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    color: #ffffff;
+    font-weight: 800;
+    direction: rtl !important;
+    text-align: right !important;
+}
+
+@media (max-width: 900px) {
+    div[data-testid="stHorizontalBlock"] {
+        flex-direction: column !important;
+    }
+    div[data-testid="stHorizontalBlock"] > div[data-testid="column"],
+    div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"] {
+        width: 100% !important;
+        flex: 1 1 100% !important;
+    }
+    .hero-glass {
+        flex-direction: column;
+        align-items: flex-start;
+    }
+    .metrics-grid {
+        grid-template-columns: repeat(2, 1fr);
+    }
+    .news-card-layout {
+        flex-direction: column !important;
+    }
+    .news-thumb-box {
+        width: 100% !important;
+        height: 165px !important;
+    }
+}
+
+/* Ensure URL/API/password inputs remain readable in LTR */
+html body .stApp input[type="password"],
+html body .stApp input[placeholder*="http"],
+html body .stApp input[placeholder*=".com"] {
+    direction: ltr !important;
+    text-align: left !important;
+}
