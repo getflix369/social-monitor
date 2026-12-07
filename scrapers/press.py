@@ -3,8 +3,15 @@
 from __future__ import annotations
 
 import concurrent.futures
+import re
 import time
 import urllib.parse
+from datetime import datetime, timezone
+
+try:
+    from bs4 import BeautifulSoup
+except ImportError:
+    BeautifulSoup = None
 
 import requests
 
@@ -12,6 +19,8 @@ from config.constants import (
     DEFAULT_HEADERS,
     DIRECT_SPORTS_AND_SPECIALIZED_FEEDS,
     INTERNATIONAL_PRESS_SITES,
+    LIVE_FETCH_HEADERS,
+    MOROCCAN_EXTRA_DOMAINS,
     MOROCCAN_PRESS_SITES,
 )
 from core.runtime import is_stop_requested
@@ -24,7 +33,12 @@ from core.text_utils import (
     extract_thumbnail_for_item,
     get_period_config,
     is_strictly_judicial_and_clean,
+    _unwrap_any_redirect_url,
+    clean_social_post_url,
+    extract_date_from_url_or_text,
+    normalize_press_platform_and_source,
     parse_any_date,
+    smart_search_articles,
 )
 from scrapers.http_client import (
     _direct_http_get,
@@ -233,7 +247,7 @@ def scrape_international_press(
     progress_cb(0.10, f"اتصال مباشر متوازي بـ {total_sites} صحيفة دولية (رصد فوري في وقت النشر)...")
 
   done_cnt = 0
-  with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+  with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
     fut_map = {
         pool.submit(_fetch_single_publisher_live, site_info, "صحافة دولية", max_age, keywords_input): site_info
         for site_info in direct_sites
@@ -327,7 +341,7 @@ def scrape_open_web_keyword(
     progress_cb(0.12, f"رصد فوري مباشر في {len(all_direct_publishers)} صحيفة رياضية ودولية ووطنية عن: {kw}")
 
   raw_direct_pool = []
-  with concurrent.futures.ThreadPoolExecutor(max_workers=14) as pool:
+  with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
     futs = [
         pool.submit(
             _fetch_single_publisher_live,
@@ -408,7 +422,7 @@ def scrape_moroccan_press(
     progress_cb(0.10, f"رصد فوري مباشر لـ {total_sites} جريدة وموقع مغربي (وقت النشر الفعلي)...")
 
   done_cnt = 0
-  with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+  with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
     fut_map = {
         pool.submit(_fetch_single_publisher_live, site_info, "الصحف", max_age, keywords_input): site_info
         for site_info in MOROCCAN_PRESS_SITES

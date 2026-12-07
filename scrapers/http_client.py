@@ -18,7 +18,7 @@ try:
 except ImportError:
     BeautifulSoup = None
 
-from config.constants import DEFAULT_HEADERS, LIVE_FETCH_HEADERS
+from config.constants import DEFAULT_HEADERS, FB_CRAWLER_HEADERS, LIVE_FETCH_HEADERS, YT_BYPASS_COOKIES
 from core.logging_config import get_logger
 from core.security import parse_xml_safely, validate_public_url
 from core.text_utils import (
@@ -31,7 +31,17 @@ from core.text_utils import (
     extract_thumbnail_for_item,
     is_strictly_judicial_and_clean,
     parse_any_date,
+    strip_internal_url_fragments,
 )
+
+def _strip_fb_sidebar_noise(text: str) -> str:
+    if not text:
+        return ''
+    for marker in ('See more on Facebook', 'Log in', 'Create new account', 'تسجيل الدخول', 'إنشاء حساب جديد'):
+        if marker in text:
+            text = text.split(marker, 1)[0]
+    return text.strip()
+
 
 logger = get_logger("al_marsad.http")
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import html
 import json
 import re
@@ -25,6 +26,8 @@ from config.constants import (
     FB_CRAWLER_HEADERS,
     FB_PREVIEW_BOT_HEADERS,
     MOROCCAN_JUDICIAL_AND_PRESS_FB_PAGES,
+    GENERIC_SOCIAL_SEGMENTS,
+    LIVE_FETCH_HEADERS,
     YT_BYPASS_COOKIES,
 )
 from core.logging_config import get_logger
@@ -44,9 +47,10 @@ from core.text_utils import (
     is_direct_social_post_url,
     is_strictly_judicial_and_clean,
     parse_any_date,
+    normalize_arabic_for_dedup,
     parse_custom_target_identity,
 )
-from scrapers.http_client import parse_rss_xml
+from scrapers.http_client import parse_rss_xml, scrape_article_page_content_and_image
 
 logger = get_logger("al_marsad.social")
 

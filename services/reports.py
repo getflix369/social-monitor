@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import io
+import re
 import time
 import zipfile
 from datetime import datetime, timedelta, timezone
@@ -19,6 +20,8 @@ from core.text_utils import (
     clean_display_text,
     clean_social_post_url,
     detect_article_country_and_topic,
+    _has_morocco_reference,
+    _is_predominantly_arabic,
     normalize_press_platform_and_source,
 )
 from services.ai_analyzer import _call_gemini_rest_or_sdk, _ensure_arabic_title_and_summary

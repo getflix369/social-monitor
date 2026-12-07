@@ -871,7 +871,7 @@ with col_main_feed:
 # ---------------------------------------------------------------------
 # 5. فحص الرصد الدوري غير المتزامن
 # ---------------------------------------------------------------------
-if cfg.get("auto_monitor", True):
+if os.environ.get("ENABLE_IN_APP_BG_MONITOR", "0") == "1" and cfg.get("auto_monitor", True):
     interval_sec = INTERVAL_MAP.get(cfg.get("monitor_interval", "كل ساعة"), 3600)
     last_run_ts = float(monitor_state.get("last_auto_run", 0))
     if time.time() - last_run_ts >= interval_sec and not rt_state.get("bg_scanning", False) and rt_state.get("active_scan") is None:

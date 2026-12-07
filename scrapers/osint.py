@@ -27,10 +27,11 @@ from config.constants import (
     DEFAULT_OSIRIS_TELEGRAM_CHANNELS,
     OPENSANCTIONS_CACHE_FILE,
     OPENSANCTIONS_SDN_URLS,
+    SEARCH_PERIOD_MAP,
 )
 from config.settings import load_credentials
 from core.logging_config import get_logger
-from core.runtime import is_stop_requested
+from core.runtime import get_shared_runtime, is_stop_requested
 from core.security import normalize_hostname, validate_public_hostname
 from core.text_utils import (
     _has_morocco_reference,
@@ -39,6 +40,7 @@ from core.text_utils import (
     geoparse_article_location,
     get_period_config,
     is_strictly_judicial_and_clean,
+    extract_date_from_url_or_text,
     parse_any_date,
 )
 from scrapers.http_client import _direct_http_get

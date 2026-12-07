@@ -9,11 +9,12 @@ import time
 
 import requests
 
-from config.constants import INTERVAL_MAP
+from config.constants import DEFAULT_HEADERS, INTERVAL_MAP
 from config.settings import (
     load_credentials,
     load_custom_targets,
     load_monitor_state,
+    save_credentials,
     save_monitor_state,
 )
 from core.database import (
@@ -22,10 +23,12 @@ from core.database import (
     invalidate_articles_cache,
     load_telegram_sent_ledger,
     save_telegram_sent_ledger,
+    _rebuild_articles_table_safely,
+    init_db,
     sync_db_to_json,
 )
 from core.logging_config import get_logger
-from core.runtime import get_db_lock, get_scan_lock, get_shared_runtime
+from core.runtime import get_db_lock, get_scan_lock, get_shared_runtime, is_stop_requested
 from core.security import sanitize_href_url
 from core.text_utils import (
     _is_predominantly_arabic,
@@ -37,10 +40,14 @@ from core.text_utils import (
     extract_thumbnail_for_item,
     geoparse_article_location,
     is_strictly_judicial_and_clean,
+    build_extractive_arabic_summary,
+    extract_date_from_url_or_text,
     is_summary_just_title,
+    normalize_press_platform_and_source,
+    translate_foreign_title_to_arabic_rulebased,
 )
 from scrapers.http_client import enrich_item_content_and_image
-from scrapers.osint import scrape_gdelt_live_events, scrape_telegram_osint_channels
+from scrapers.osint import _get_configured_osiris_tg_channels, scrape_gdelt_live_events, scrape_telegram_osint_channels
 from scrapers.press import scrape_international_press, scrape_moroccan_press
 from scrapers.social import (
     scrape_custom_targets,
@@ -421,7 +428,7 @@ def quick_process_and_save(
         conn.close()
       except Exception:
         pass
-    sync_db_to_json(extra_items=added_items)
+    sync_db_to_json()
 
   return len(added_items)
 
@@ -488,114 +495,51 @@ def run_headless_background_cycle() -> int:
 
 
 
-# =====================================================================
-# محرك منع السبات التلقائي (Active Keep-Alive & Self-Ping Engine)
-# =====================================================================
-def _detect_public_app_url() -> str:
-  """اكتشاف الرابط العام للمنصة تلقائياً لمنع دخولها في وضع السبات."""
-  try:
-    cfg_u = str(load_credentials().get("app_public_url") or "").strip()
-    if cfg_u.startswith("http"):
-      return cfg_u.rstrip("/")
-  except Exception:
-    pass
-  for env_k in ("STREAMLIT_APP_URL", "APP_PUBLIC_URL", "RENDER_EXTERNAL_URL", "PUBLIC_URL"):
-    ev = os.environ.get(env_k, "").strip()
-    if ev.startswith("http"):
-      return ev.rstrip("/")
-  if st is not None:
-    try:
-      hdrs = getattr(st, "context", None) and getattr(st.context, "headers", None)
-      if hdrs:
-        host = (hdrs.get("X-Forwarded-Host") or hdrs.get("Host") or "").strip()
-        proto = (hdrs.get("X-Forwarded-Proto") or "https").strip()
-        if host and "localhost" not in host and "127.0.0.1" not in host:
-          detected = f"{proto}://{host}".rstrip("/")
-          try:
-            c_curr = load_credentials()
-            if not c_curr.get("app_public_url"):
-              c_curr["app_public_url"] = detected
-              save_credentials(c_curr)
-          except Exception:
-            pass
-          return detected
-    except Exception:
-      pass
-  return ""
 
+def ensure_background_daemon() -> None:
+    """Start lightweight background listeners without causing OOM crashes on 1GB Streamlit Cloud containers.
 
-def _ping_keep_alive_endpoints():
-  """إرسال نبضات دورية (Self-Ping كل 90 ثانية) للخادم المحلي والرابط العام لمنع السبات نهائياً."""
-  rt = get_shared_runtime()
-  port = os.environ.get("PORT") or os.environ.get("STREAMLIT_SERVER_PORT") or "8501"
-  targets_to_ping = [
-      f"http://127.0.0.1:{port}/_stcore/health",
-      f"http://127.0.0.1:{port}/_stcore/stream",
-      f"http://127.0.0.1:{port}/",
-  ]
-  pub_u = _detect_public_app_url()
-  if pub_u and pub_u.startswith("http"):
-    targets_to_ping.insert(0, f"{pub_u}/_stcore/health")
-    targets_to_ping.insert(1, f"{pub_u}/")
+    Heavy scraping cycles run on GitHub Actions (auto_monitor.yml & youtube_fast_watch.yml).
+    Set ENABLE_IN_APP_BG_MONITOR=1 only on dedicated servers with >= 2GB RAM.
+    """
+    rt = get_shared_runtime()
 
-  ping_headers = dict(DEFAULT_HEADERS)
-  ping_headers.update({
-      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AlMarsadKeepAlive/3.0",
-      "Cache-Control": "no-cache",
-  })
-  for ping_u in targets_to_ping:
-    try:
-      requests.get(ping_u, headers=ping_headers, timeout=4.0)
-    except Exception:
-      pass
-  rt["last_keepalive_ping_ts"] = time.time()
-def ensure_background_daemon():
-  rt = get_shared_runtime()
-  # التحقق الدائم من أن خادم استماع بوت تلغرام يعمل فعلياً في الخلفية
-  if os.environ.get("DISABLE_EMBEDDED_BOT_LISTENER", "0") != "1" and not any(th.name == "TelegramBotListener_v3" and th.is_alive() for th in threading.enumerate()):
-    try:
-      threading.Thread(
-          target=_telegram_bot_updates_listener,
-          daemon=True,
-          name="TelegramBotListener_v3",
-      ).start()
-    except Exception:
-      pass
+    if (
+        os.environ.get("DISABLE_EMBEDDED_BOT_LISTENER", "0") != "1"
+        and not any(th.name == "TelegramBotListener_v3" and th.is_alive() for th in threading.enumerate())
+    ):
+        cfg_boot = load_credentials()
+        if str(cfg_boot.get("telegram_bot_token") or "").strip():
+            try:
+                threading.Thread(
+                    target=_telegram_bot_updates_listener,
+                    daemon=True,
+                    name="TelegramBotListener_v3",
+                ).start()
+            except Exception as exc:
+                logger.warning("Failed starting Telegram bot listener: %s", exc)
 
-  if rt.get("daemon_started", False):
-    return
-  rt["daemon_started"] = True
+    if os.environ.get("ENABLE_IN_APP_BG_MONITOR", "0") != "1":
+        return
 
-  def _daemon_loop():
-    time.sleep(5)
-    last_keepalive = 0.0
-    while True:
-      now_t = time.time()
-      # إرسال نبضة منع السبات كل 90 ثانية لضمان بقاء السيرفر نشطاً
-      if now_t - last_keepalive >= 90:
-        last_keepalive = now_t
-        try:
-          _ping_keep_alive_endpoints()
-        except Exception:
-          pass
-      try:
-        cfg = load_credentials()
-        if cfg.get("auto_monitor", True):
-          interval_sec = INTERVAL_MAP.get(
-              cfg.get("monitor_interval", "كل ساعة"), 3600
-          )
-          state = load_monitor_state()
-          last_run = float(state.get("last_auto_run", 0))
-          if time.time() - last_run >= interval_sec:
-            run_headless_background_cycle()
-        check_and_run_scheduled_daily_report()
-      except Exception:
-        pass
-      time.sleep(15)
+    if rt.get("daemon_started", False):
+        return
+    rt["daemon_started"] = True
 
-  t = threading.Thread(
-      target=_daemon_loop, daemon=True, name="JusticeAutoMonitor"
-  )
-  t.start()
+    def _daemon_loop() -> None:
+        time.sleep(30)
+        while True:
+            try:
+                cfg = load_credentials()
+                if cfg.get("auto_monitor", True):
+                    interval_sec = INTERVAL_MAP.get(cfg.get("monitor_interval", "كل ساعة"), 3600)
+                    state = load_monitor_state()
+                    last_run = float(state.get("last_auto_run", 0))
+                    if time.time() - last_run >= interval_sec:
+                        run_headless_background_cycle()
+                check_and_run_scheduled_daily_report()
+            except Exception as exc:
+                logger.warning("Background monitor loop error: %s", exc)
+            time.sleep(60)
 
-
+    threading.Thread(target=_daemon_loop, daemon=True, name="JusticeAutoMonitor").start()

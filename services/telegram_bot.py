@@ -12,6 +12,7 @@ import html
 import json
 import os
 import time
+from datetime import datetime, timezone
 
 import requests
 
@@ -32,6 +33,7 @@ from core.text_utils import (
     compute_article_dedup_keys,
     detect_article_country_and_topic,
     normalize_press_platform_and_source,
+    _has_morocco_reference,
     smart_search_articles,
 )
 from services.ai_analyzer import _ensure_arabic_title_and_summary
