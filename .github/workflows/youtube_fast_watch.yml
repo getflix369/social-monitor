@@ -1,9 +1,16 @@
-name: YouTube Fast Channel Watcher — 5-Min RSS + WebSub Renew (رصد يوتيوب السريع)
+name: YouTube Fast Channel Watcher — 5-Min RSS + 22:00 Daily Report (رصد يوتيوب والتقرير الليلي)
 
 on:
   schedule:
+    # فحص خفيف وفوري لخلاصات RSS كل 5 دقائق + إصدار التقرير اليومي الشامل تلقائياً عند 22:00 بتوقيت المغرب
     - cron: "*/5 * * * *"
   workflow_dispatch:
+    inputs:
+      force_daily_report:
+        description: "إرسال التقرير اليومي الشامل لقنوات يوتيوب فوراً الآن (للتجربة)"
+        required: false
+        default: false
+        type: boolean
 
 jobs:
   youtube-watch:
@@ -23,6 +30,7 @@ jobs:
           path: |
             youtube_channels.json
             youtube_seen_videos.json
+            youtube_daily_log.json
             custom_targets.json
             morocco_justice_hub.db
             articles_archive.json
@@ -34,9 +42,9 @@ jobs:
 
       - name: Install ultra-lightweight dependencies
         run: |
-          pip install "requests>=2.32.0" "defusedxml>=0.7.1" "tzdata>=2024.1"
+          pip install "requests>=2.31.0" "defusedxml>=0.7.1" "youtube-transcript-api>=0.6.2" "tzdata>=2024.1"
 
-      - name: Run 5-Minute YouTube RSS Watcher
+      - name: Run 5-Minute YouTube RSS Watcher & 22:00 Daily Digest
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
@@ -44,4 +52,5 @@ jobs:
           YOUTUBE_TRACKED_CHANNELS: ${{ secrets.YOUTUBE_TRACKED_CHANNELS }}
           YOUTUBE_WEBSUB_CALLBACK_URL: ${{ secrets.YOUTUBE_WEBSUB_CALLBACK_URL }}
           YOUTUBE_WEBSUB_SECRET: ${{ secrets.YOUTUBE_WEBSUB_SECRET }}
+          FORCE_DAILY_YT_REPORT: ${{ inputs.force_daily_report || 'false' }}
         run: python workers/youtube_watcher.py
