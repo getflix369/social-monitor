@@ -1,11 +1,10 @@
-"""Al-Marsad Al-Qadai — Modular, Hardened, High-Performance Streamlit Application."""
+"""Al-Marsad Al-Qadai — Executive Modular Streamlit Application (Phase 4 UI/UX Overhaul)."""
 
 from __future__ import annotations
 
 import html
 import json
 import os
-import sys
 import threading
 import time
 
@@ -24,6 +23,7 @@ from config.settings import (
     save_credentials,
     save_custom_targets,
 )
+from core.archive_sync import sync_from_github_data_branch
 from core.database import (
     init_db,
     invalidate_articles_cache,
@@ -62,7 +62,6 @@ from scrapers.press import (
     scrape_moroccan_press,
     scrape_open_web_keyword,
 )
-from scrapers.youtube_tracker import run_fast_youtube_rss_cycle
 from scrapers.social import (
     scrape_custom_targets,
     scrape_facebook_platform,
@@ -70,6 +69,7 @@ from scrapers.social import (
     scrape_x_platform,
     scrape_youtube_platform,
 )
+from scrapers.youtube_tracker import run_fast_youtube_rss_cycle
 from services.ai_analyzer import _ensure_arabic_title_and_summary
 from services.pipeline import (
     ensure_background_daemon,
@@ -92,7 +92,6 @@ from ui.components import (
 
 logger = get_logger("al_marsad.app")
 
-# Backwards compatibility if invoked with CRON_MODE=1
 if os.environ.get("CRON_MODE") == "1":
     from workers.monitor_runner import main as run_worker_main
     raise SystemExit(run_worker_main())
@@ -101,15 +100,16 @@ st.set_page_config(
     page_title="المرصد القضائي",
     page_icon="⚖️",
     layout="wide",
-    initial_sidebar_state="collapsed",
+    initial_sidebar_state="expanded",
 )
 
 init_db()
+sync_from_github_data_branch(force=False)
 ensure_background_daemon()
 inject_app_styles()
 
 # ---------------------------------------------------------------------
-# 1. تحميل البيانات المخزنة مؤقتاً وتجهيز القوائم
+# 1. تحميل البيانات المخزنة مؤقتاً وتجهيز التصنيفات
 # ---------------------------------------------------------------------
 cfg = load_credentials()
 custom_targets = load_custom_targets()
@@ -155,26 +155,27 @@ tg_osint_live = [a for a in live_articles if a.get("platform") == "تلغرام 
 other_live = [a for a in live_articles if a.get("platform") == "أخرى"]
 target_live = [
     a for a in live_articles
-    if int(a.get("is_custom_target", 0)) == 1 and belongs_to_any_custom_target(a, custom_targets)
+    if int(a.get("is_custom_target", 0)) == 1
+    and (a.get("platform") == "يوتيوب" or belongs_to_any_custom_target(a, custom_targets))
 ]
 
 UNIFIED_MONITOR_OPTIONS = [
-    ("all", "🌐 جميع الأخبار النشطة (الرصد الشامل)", "الرصد الشامل", len(live_articles)),
-    ("press", "📰 الصحف والمواقع الوطنية المغربية", "الصحف المغربية", len(press_live)),
-    ("intl", "🌍 الصحافة الدولية (جميع الدول)", "الصحافة الدولية", len(intl_live)),
-    ("intl_ma", "🇲🇦 أخبار دولية تتطرق للمغرب", "صحافة دولية عن المغرب", len([a for a in intl_live if a.get("_intl_topic") == "يتطرق للمغرب" or a.get("category") == "يتطرق للمغرب"])),
-    ("intl_us", "🇺🇸 الصحافة الأمريكية (USA)", "الصحافة الأمريكية", len([a for a in intl_live if a.get("_intl_country") == "الولايات المتحدة"])),
-    ("intl_fr", "🇫🇷 الصحافة الفرنسية (France)", "الصحافة الفرنسية", len([a for a in intl_live if a.get("_intl_country") == "فرنسا"])),
-    ("intl_es", "🇪🇸 الصحافة الإسبانية (Spain)", "الصحافة الإسبانية", len([a for a in intl_live if a.get("_intl_country") == "إسبانيا"])),
-    ("intl_dz", "🇩🇿 الصحافة الجزائرية (Algeria)", "الصحافة الجزائرية", len([a for a in intl_live if a.get("_intl_country") == "الجزائر"])),
-    ("intl_gl", "🏛️ المحاكم والهيئات الدولية (CIJ / CPI / CJUE)", "الهيئات الدولية", len([a for a in intl_live if a.get("_intl_country") == "دولي"])),
-    ("tg_osint", "✈️ قنوات تلغرام المفتوحة (OSINT t.me/s)", "تلغرام OSINT", len(tg_osint_live)),
-    ("fb", "🟦 منصة فيسبوك (Facebook)", "منصة فيسبوك", len(fb_live)),
-    ("x", "⬛ منصة إكس (X / Twitter)", "منصة إكس", len(x_live)),
-    ("yt", "🟥 منصة يوتيوب (YouTube)", "منصة يوتيوب", len(yt_live)),
-    ("other", "🟪 منصات رقمية أخرى (تيك توك • إنستغرام • لينكدإن)", "منصات أخرى", len(other_live)),
-    ("target", f"🎯 الرصد المخصص للقنوات والروابط ({len(custom_targets)})", "الرصد المخصص", len(target_live)),
-    ("archive", "🗄️ الأرشيف الشامل للأخبار السابقة (+24 ساعة)", "الأرشيف العام", len(archive_articles)),
+    ("all", "🌐 جميع الأخبار النشطة", "الرصد الشامل", len(live_articles)),
+    ("press", "📰 الصحف الوطنية المغربية", "الصحف المغربية", len(press_live)),
+    ("intl", "🌍 الصحافة الدولية (الكل)", "الصحافة الدولية", len(intl_live)),
+    ("intl_ma", "🇲🇦 دولية تتطرق للمغرب", "دولية عن المغرب", len([a for a in intl_live if a.get("_intl_topic") == "يتطرق للمغرب" or a.get("category") == "يتطرق للمغرب"])),
+    ("intl_us", "🇺🇸 الصحافة الأمريكية", "الصحافة الأمريكية", len([a for a in intl_live if a.get("_intl_country") == "الولايات المتحدة"])),
+    ("intl_fr", "🇫🇷 الصحافة الفرنسية", "الصحافة الفرنسية", len([a for a in intl_live if a.get("_intl_country") == "فرنسا"])),
+    ("intl_es", "🇪🇸 الصحافة الإسبانية", "الصحافة الإسبانية", len([a for a in intl_live if a.get("_intl_country") == "إسبانيا"])),
+    ("intl_dz", "🇩🇿 الصحافة الجزائرية", "الصحافة الجزائرية", len([a for a in intl_live if a.get("_intl_country") == "الجزائر"])),
+    ("intl_gl", "🏛️ الهيئات والمحاكم الدولية", "الهيئات الدولية", len([a for a in intl_live if a.get("_intl_country") == "دولي"])),
+    ("tg_osint", "✈️ قنوات تلغرام OSINT", "تلغرام OSINT", len(tg_osint_live)),
+    ("yt", "🟥 منصة يوتيوب", "منصة يوتيوب", len(yt_live)),
+    ("fb", "🟦 منصة فيسبوك", "منصة فيسبوك", len(fb_live)),
+    ("x", "⬛ منصة إكس (X)", "منصة إكس", len(x_live)),
+    ("other", "🟪 منصات رقمية أخرى", "منصات أخرى", len(other_live)),
+    ("target", f"🎯 الرصد المخصص ({len(custom_targets)})", "الرصد المخصص", len(target_live)),
+    ("archive", "🗄️ الأرشيف العام (+24 ساعة)", "الأرشيف العام", len(archive_articles)),
 ]
 UNIFIED_KEY_TO_INFO = {m[0]: m for m in UNIFIED_MONITOR_OPTIONS}
 UNIFIED_KEYS_LIST = [m[0] for m in UNIFIED_MONITOR_OPTIONS]
@@ -203,64 +204,17 @@ def _bump_ui_cache() -> None:
 
 
 # ---------------------------------------------------------------------
-# 2. الهيدر المؤسساتي وشريط التصنيفات السريعة
+# 2. الشريط الجانبي الأصلي القابل للطي (st.sidebar) — تصميم مؤسساتي نظيف
 # ---------------------------------------------------------------------
-last_auto_ts = float(monitor_state.get("last_auto_run", 0))
-last_auto_label = format_relative_arabic(last_auto_ts) if last_auto_ts > 0 else "قيد الانطلاق"
-auto_badge_text = (
-    f"الرصد التلقائي نشط ({cfg.get('monitor_interval', 'كل ساعة')}) • آخر تحديث: {last_auto_label}"
-    if cfg.get("auto_monitor", True)
-    else "وضع الرصد اليدوي"
-)
-
-render_html(f"""
-<div class="hero-glass" dir="rtl">
-    <div>
-        <h1 class="hero-title">⚖️ المرصد القضائي</h1>
-        <div style="font-size:0.84rem;color:#cbd5e1;font-weight:700;margin-top:2px;">منظومة الرصد الإعلامي والقضائي الوطني والدولي</div>
-    </div>
-    <div class="status-pill" dir="rtl">
-        <span class="pulse-dot"></span>
-        <span>{html.escape(auto_badge_text)}</span>
-    </div>
-</div>
-""")
-
-QUICK_NAV_CARDS = [
-    ("all", "🌐 الكل", len(live_articles)),
-    ("press", "📰 الصحف الوطنية", len(press_live)),
-    ("intl", "🌍 الصحافة الدولية", len(intl_live)),
-    ("intl_ma", "🇲🇦 دولية عن المغرب", len([a for a in intl_live if a.get("_intl_topic") == "يتطرق للمغرب" or a.get("category") == "يتطرق للمغرب"])),
-    ("tg_osint", "✈️ تلغرام OSINT", len(tg_osint_live)),
-    ("target", "🎯 الرصد المخصص", len(target_live)),
-    ("archive", "🗄️ الأرشيف", len(archive_articles)),
-]
-
-nav_cols = st.columns(len(QUICK_NAV_CARDS), gap="small")
-for idx_nc, (nc_key, nc_label, nc_count) in enumerate(QUICK_NAV_CARDS):
-    with nav_cols[idx_nc]:
-        is_active_nc = st.session_state["selected_nav_mode"] == nc_key
-        if st.button(
-            f"{nc_label} ({nc_count})",
-            key=f"quick_nav_card_{nc_key}",
-            type="primary" if is_active_nc else "secondary",
-            use_container_width=True,
-        ):
-            _switch_active_view(nc_key)
-            st.rerun()
-
-# ---------------------------------------------------------------------
-# 3. التخطيط الرئيسي: لوحة التحكم (25%) + منصة العرض (75%)
-# ---------------------------------------------------------------------
-col_side_panel, col_main_feed = st.columns([1, 3], gap="large")
-
-with col_side_panel:
+with st.sidebar:
     render_html("""
-    <div class="sidebar-section-card" dir="rtl">
-        <div class="sidebar-section-title">📡 القائمة الموحدة لوظائف الرصد</div>
-        <div class="sidebar-section-sub">اختر نوع الرصد أو المنصة أو الدولة لعرض أخبارها أو تشغيل الفحص المباشر</div>
+    <div class="sidebar-brand-box" dir="rtl">
+        <div class="sidebar-brand-title">⚖️ مركز التحكم والرصد</div>
+        <div class="sidebar-brand-sub">إدارة مصادر الرصد اليدوي والمزامنة السحابية وإعدادات المشرف</div>
     </div>
     """)
+
+    render_html('<div class="sidebar-group-label">📡 نطاق الرصد والتصفح</div>')
 
     def _on_dropdown_change():
         sel_val = st.session_state.get("sidebar_mode_selector", "all")
@@ -268,10 +222,10 @@ with col_side_panel:
         st.session_state["feed_page_limit"] = 15
 
     selected_mode_key = st.selectbox(
-        "📂 قائمة الرصد الموحدة (اختر نوع الرصد):",
+        "اختر القسم أو المنصة:",
         options=UNIFIED_KEYS_LIST,
         index=UNIFIED_KEYS_LIST.index(st.session_state["selected_nav_mode"]),
-        format_func=lambda k: f"{UNIFIED_KEY_TO_INFO[k][1]} — [{UNIFIED_KEY_TO_INFO[k][3]}]",
+        format_func=lambda k: f"{UNIFIED_KEY_TO_INFO[k][1]} ({UNIFIED_KEY_TO_INFO[k][3]})",
         key="sidebar_mode_selector",
         on_change=_on_dropdown_change,
     )
@@ -284,69 +238,33 @@ with col_side_panel:
         clear_stop_scan()
         triggered_mode = scan_target_key
 
-    if st.button("⏹ إيقاف عملية الرصد", key="sidebar_stop_scan_btn", type="secondary", use_container_width=True):
-        request_stop_scan()
-
-    # إدارة قنوات الرصد المخصص (محمية بصلاحية المشرف وفحص SSRF)
-    if selected_mode_key == "target":
-        render_html("""
-        <div class="sidebar-section-card" dir="rtl" style="margin-top:10px;">
-            <div class="sidebar-section-title">🎯 إدارة قنوات وروابط الرصد المخصص</div>
-            <div class="sidebar-section-sub">تعديل القنوات والروابط المخصصة متاح للمشرف فقط لحماية المنصة</div>
-        </div>
-        """)
-        if not is_admin:
-            st.info("🔒 افتح قفل «إعدادات المشرف» أدناه لإضافة أو حذف روابط الرصد المخصص.")
-        else:
-            with st.form("add_custom_target_form", clear_on_submit=True):
-                new_t_url = st.text_input("الرابط أو اسم القناة/الصفحة", placeholder="https://youtube.com/@channel أو اسم قناة...")
-                new_t_kw = st.text_input("كلمة فلترة داخل القناة (اختياري)", placeholder="مثال: المجلس الأعلى، محكمة...")
-                add_t_btn = st.form_submit_button("➕ إضافة إلى قائمة الرصد المخصص")
-                if add_t_btn and new_t_url.strip():
-                    candidate_url = new_t_url.strip()
-                    if "://" in candidate_url:
-                        ok_u, err_u = validate_public_url(candidate_url, resolve_dns=True)
-                        if not ok_u:
-                            st.error(f"🛡️ تم رفض الرابط: {err_u}")
-                            candidate_url = ""
-                    if candidate_url:
-                        custom_targets.append({"url": candidate_url, "keyword": new_t_kw.strip()})
-                        save_custom_targets(custom_targets, purge_callback=purge_invalid_articles_from_db)
-                        _bump_ui_cache()
-                        st.rerun()
-
-        if st.button("🔴 فحص فوري لقنوات يوتيوب (RSS)", key="btn_fast_yt_rss_now", use_container_width=True):
-            with st.spinner("جاري فحص خلاصات RSS الرسمية لقنوات يوتيوب المضافة..."):
-                yt_stats = run_fast_youtube_rss_cycle(send_alerts=is_admin)
+    c_sync, c_stop = st.columns(2, gap="small")
+    with c_sync:
+        if st.button("🔄 مزامنة", key="sidebar_cloud_sync_btn", use_container_width=True):
+            with st.spinner("مزامنة الأرشيف..."):
+                s_res = sync_from_github_data_branch(force=True)
             _bump_ui_cache()
-            st.success(
-                f"✅ تم فحص {yt_stats['channels_checked']} قناة يوتيوب — فيديوهات جديدة: {yt_stats['new_videos']} (حُفظ: {yt_stats['saved_db']})"
-            )
-
-        for idx, t_item in enumerate(list(custom_targets)):
-            kw_tag = f" ({t_item['keyword']})" if t_item.get("keyword") else ""
-            render_html(
-                f"<div style='font-size:0.82rem;color:#f8fafc;direction:ltr;text-align:left;word-break:break-all;"
-                f"background:rgba(9,28,34,0.85);border:1px solid rgba(212,175,55,0.3);padding:6px 8px;border-radius:8px;margin-top:6px;'>"
-                f"🔗 {html.escape(t_item['url'])}{html.escape(kw_tag)}</div>"
-            )
-            if is_admin and st.button(f"🗑️ حذف الرابط #{idx + 1}", key=f"del_target_{idx}", use_container_width=True):
-                custom_targets.pop(idx)
-                save_custom_targets(custom_targets, purge_callback=purge_invalid_articles_from_db)
-                _bump_ui_cache()
+            if s_res.get("synced"):
+                st.success(f"+{s_res.get('added', 0)} جديد")
                 st.rerun()
+            else:
+                st.info("الأرشيف محدث")
+    with c_stop:
+        if st.button("⏹ إيقاف", key="sidebar_stop_scan_btn", type="secondary", use_container_width=True):
+            request_stop_scan()
 
-    render_html('<div style="margin-top:10px;margin-bottom:4px;font-size:0.88rem;font-weight:800;color:#f3e5ab;">🎯 رصد الويب بكلمة مفتاحية والفترة الزمنية:</div>')
+    # رصد الويب بكلمة مفتاحية والفترة الزمنية
+    render_html('<div class="sidebar-group-label">🎯 رصد الويب والفترة الزمنية</div>')
     kw_input_side = st.text_input(
-        "كلمة مفتاحية للرصد في الويب (اختياري):",
+        "كلمة مفتاحية للرصد (اختياري):",
         value=st.session_state.get("session_kw_input", cfg.get("keywords_input", "")),
-        placeholder="اكتب كلمة أو جملة لرصدها في الويب...",
+        placeholder="مثال: محكمة النقض...",
         key="sidebar_kw_direct_input",
     )
     period_options = list(SEARCH_PERIOD_MAP.keys())
     curr_period = st.session_state.get("session_search_period", cfg.get("search_period", "آخر 7 أيام"))
     selected_period = st.selectbox(
-        "⏱️ الفترة الزمنية للرصد:",
+        "الفترة الزمنية:",
         options=period_options,
         index=period_options.index(curr_period) if curr_period in period_options else 2,
         key="sidebar_period_direct_select",
@@ -354,13 +272,12 @@ with col_side_panel:
     st.session_state["session_kw_input"] = kw_input_side.strip()
     st.session_state["session_search_period"] = selected_period
 
-    # Persist default keyword/period to server config ONLY when admin is unlocked
     if is_admin and (kw_input_side.strip() != cfg.get("keywords_input", "") or selected_period != cfg.get("search_period", "")):
         cfg["keywords_input"] = kw_input_side.strip()
         cfg["search_period"] = selected_period
         save_credentials(cfg)
 
-    if st.button("📡 رصد الكلمة المفتاحية في الويب الآن", key="sidebar_kw_launch_scan_btn", use_container_width=True):
+    if st.button("📡 رصد الكلمة في الويب", key="sidebar_kw_launch_scan_btn", use_container_width=True):
         if kw_input_side.strip():
             st.session_state["global_site_search"] = kw_input_side.strip()
             clear_stop_scan()
@@ -369,86 +286,106 @@ with col_side_panel:
             clear_stop_scan()
             triggered_mode = scan_target_key
 
-    # -----------------------------------------------------------------
-    # قسم إعدادات المشرف (مصادقة PBKDF2 + قفل بعد 5 محاولات)
-    # -----------------------------------------------------------------
-    with st.expander("🔒 إعدادات المشرف والمفاتيح (محمي)", expanded=False):
+    # إدارة قنوات الرصد المخصص ويوتيوب
+    render_html('<div class="sidebar-group-label">📺 قنوات يوتيوب والرصد المخصص</div>')
+    if st.button("🔴 فحص فوري لقنوات يوتيوب (RSS)", key="btn_fast_yt_rss_now", use_container_width=True):
+        with st.spinner("جاري فحص خلاصات RSS الرسمية..."):
+            yt_stats = run_fast_youtube_rss_cycle(send_alerts=is_admin)
+        _bump_ui_cache()
+        st.success(f"✅ {yt_stats['channels_checked']} قناة | جديد: {yt_stats['new_videos']} | حُفظ: {yt_stats['saved_db']}")
+
+    with st.expander(f"🎯 إدارة القنوات المخصصة ({len(custom_targets)})", expanded=(selected_mode_key == "target")):
+        if not is_admin:
+            st.info("🔒 افتح قفل المشرف أدناه لإضافة أو حذف القنوات المخصصة.")
+        else:
+            with st.form("add_custom_target_form", clear_on_submit=True):
+                new_t_url = st.text_input("رابط أو @معرف القناة", placeholder="https://youtube.com/@channel")
+                new_t_kw = st.text_input("كلمة فلترة (اختياري)", placeholder="المجلس الأعلى...")
+                if st.form_submit_button("➕ إضافة القناة", use_container_width=True) and new_t_url.strip():
+                    candidate_url = new_t_url.strip()
+                    if "://" in candidate_url:
+                        ok_u, err_u = validate_public_url(candidate_url, resolve_dns=True)
+                        if not ok_u:
+                            st.error(f"🛡️ {err_u}")
+                            candidate_url = ""
+                    if candidate_url:
+                        custom_targets.append({"url": candidate_url, "keyword": new_t_kw.strip()})
+                        save_custom_targets(custom_targets, purge_callback=purge_invalid_articles_from_db)
+                        _bump_ui_cache()
+                        st.rerun()
+
+        for idx, t_item in enumerate(list(custom_targets)):
+            kw_tag = f" ({t_item['keyword']})" if t_item.get("keyword") else ""
+            render_html(
+                f"<div style='font-size:0.78rem;color:#e2e8f0;direction:ltr;text-align:left;word-break:break-all;"
+                f"background:#0c212b;border:1px solid rgba(212,175,55,0.28);padding:5px 8px;border-radius:8px;margin-top:6px;'>"
+                f"🔗 {html.escape(t_item['url'])}{html.escape(kw_tag)}</div>"
+            )
+            if is_admin and st.button(f"🗑️ حذف #{idx + 1}", key=f"del_target_{idx}", use_container_width=True):
+                custom_targets.pop(idx)
+                save_custom_targets(custom_targets, purge_callback=purge_invalid_articles_from_db)
+                _bump_ui_cache()
+                st.rerun()
+
+    # قسم إعدادات المشرف
+    render_html('<div class="sidebar-group-label">🛡️ الإدارة والأمان</div>')
+    with st.expander("🔒 إعدادات المشرف والمفاتيح", expanded=False):
         stored_pin_hash = str(cfg.get("admin_pin_hash") or "").strip()
         limiter = rt_state["admin_rate_limiter"]
 
         if not is_admin:
             if not stored_pin_hash:
-                st.warning("⚠️ لم يتم إعداد رمز مشرف بعد. عيّن `ADMIN_PIN` في Secrets أو أنشئ رمزاً قوياً الآن (8 أحرف على الأقل).")
-                init_pin = st.text_input("🔑 إنشاء رمز مشرف جديد", type="password", key="init_admin_pin")
-                init_pin_conf = st.text_input("تأكيد رمز المشرف", type="password", key="init_admin_pin_conf")
-                if st.button("🛡️ حفظ وتفعيل قفل المشرف", key="btn_init_admin_pin", use_container_width=True):
+                st.warning("⚠️ أنشئ رمز مشرف قوي (8 أحرف على الأقل).")
+                init_pin = st.text_input("رمز المشرف الجديد", type="password", key="init_admin_pin")
+                init_pin_conf = st.text_input("تأكيد الرمز", type="password", key="init_admin_pin_conf")
+                if st.button("🛡️ تفعيل قفل المشرف", key="btn_init_admin_pin", use_container_width=True):
                     if len(init_pin.strip()) < 8:
-                        st.error("❌ يجب أن يتكون الرمز من 8 أحرف/أرقام على الأقل.")
+                        st.error("❌ 8 أحرف على الأقل.")
                     elif init_pin.strip() != init_pin_conf.strip():
                         st.error("❌ الرمزان غير متطابقين.")
                     else:
                         cfg["admin_pin_hash"] = hash_admin_secret(init_pin.strip())
                         save_credentials(cfg)
                         st.session_state["admin_settings_unlocked"] = True
-                        st.success("✅ تم تفعيل حماية المشرف بنجاح.")
                         st.rerun()
             else:
                 locked, wait_sec = limiter.is_locked()
                 if locked:
-                    st.error(f"🚫 تم قفل المحاولات مؤقتاً لحماية النظام. حاول بعد {wait_sec} ثانية.")
+                    st.error(f"🚫 مقفل مؤقتاً ({wait_sec}ث).")
                 else:
-                    pin_input = st.text_input("🔑 الرمز السري للمشرف", type="password", key="admin_pin_login_input", placeholder="أدخل رمز المشرف...")
-                    if st.button("🔓 فتح قفل الإعدادات", key="btn_unlock_admin", use_container_width=True):
+                    pin_input = st.text_input("🔑 الرمز السري للمشرف", type="password", key="admin_pin_login_input", placeholder="••••••••")
+                    if st.button("🔓 فتح القفل", key="btn_unlock_admin", use_container_width=True):
                         if verify_admin_secret(pin_input, stored_pin_hash):
                             limiter.record_success()
                             st.session_state["admin_settings_unlocked"] = True
                             st.rerun()
                         else:
                             now_locked, rem = limiter.record_failure()
-                            if now_locked:
-                                st.error(f"🚫 تجاوزت الحد المسموح. تم القفل لمدة {rem} ثانية.")
-                            else:
-                                st.error(f"❌ الرمز السري غير صحيح (المحاولات المتبقية: {rem})")
+                            st.error(f"🚫 مقفل ({rem}ث)" if now_locked else f"❌ رمز خاطئ (متبقي: {rem})")
         else:
-            if st.button("🔒 قفل الإعدادات وإخفاء المفاتيح", key="btn_lock_admin", use_container_width=True):
+            if st.button("🔒 قفل الإعدادات", key="btn_lock_admin", use_container_width=True):
                 st.session_state["admin_settings_unlocked"] = False
                 st.rerun()
 
-            st.markdown("##### ⚙️ مفاتيح الربط والرصد التلقائي")
-            gemini_key_in = st.text_input("مفتاح Gemini API", value=cfg.get("gemini_api_key", ""), type="password")
+            gemini_key_in = st.text_input("Gemini API Key", value=cfg.get("gemini_api_key", ""), type="password")
             tg_token_in = st.text_input("Telegram Bot Token", value=cfg.get("telegram_bot_token", ""), type="password")
             tg_chat_in = st.text_input("Telegram Chat ID", value=cfg.get("telegram_chat_id", ""), type="password")
-            tg_allowed_in = st.text_input(
-                "معرفات تلغرام المصرح لها (مفصولة بفاصلة)",
-                value=cfg.get("telegram_allowed_chat_ids", cfg.get("telegram_chat_id", "")),
-            )
-            auto_mon_in = st.toggle("تفعيل الرصد الدوري التلقائي", value=bool(cfg.get("auto_monitor", True)))
+            tg_allowed_in = st.text_input("Allowed Chat IDs", value=cfg.get("telegram_allowed_chat_ids", cfg.get("telegram_chat_id", "")))
+            auto_mon_in = st.toggle("تفعيل الرصد الدوري", value=bool(cfg.get("auto_monitor", True)))
             interval_options = list(INTERVAL_MAP.keys())
             curr_interval = cfg.get("monitor_interval", "كل ساعة")
-            interval_in = st.selectbox(
-                "فترة الرصد التلقائي",
-                options=interval_options,
-                index=interval_options.index(curr_interval) if curr_interval in interval_options else 0,
-            )
-            osiris_tg_in = st.text_area(
-                "قنوات تلغرام المفتوحة للرصد (t.me/s) مفصولة بفاصلة",
-                value=cfg.get("osiris_telegram_channels", ",".join(DEFAULT_OSIRIS_TELEGRAM_CHANNELS)),
-                height=72,
-            )
-            enable_gdelt_in = st.toggle("تفعيل رصد GDELT العالمي الفوري", value=bool(cfg.get("enable_gdelt", True)))
+            interval_in = st.selectbox("فترة الرصد", options=interval_options, index=interval_options.index(curr_interval) if curr_interval in interval_options else 0)
+            osiris_tg_in = st.text_area("قنوات تلغرام OSINT", value=cfg.get("osiris_telegram_channels", ",".join(DEFAULT_OSIRIS_TELEGRAM_CHANNELS)), height=68)
+            enable_gdelt_in = st.toggle("تفعيل GDELT", value=bool(cfg.get("enable_gdelt", True)))
 
-            st.markdown("##### 🛡️ تغيير الرمز السري للمشرف")
-            new_pin_in = st.text_input("الرمز السري الجديد (8 رموز على الأقل، اتركه فارغاً للإبقاء على الحالي)", type="password", key="new_admin_pin_input")
-            confirm_pin_in = st.text_input("تأكيد الرمز السري الجديد", type="password", key="confirm_admin_pin_input")
+            new_pin_in = st.text_input("تغيير رمز المشرف (اختياري)", type="password", key="new_admin_pin_input")
+            confirm_pin_in = st.text_input("تأكيد الرمز الجديد", type="password", key="confirm_admin_pin_input")
 
-            if st.button("💾 حفظ جميع الإعدادات", key="btn_save_admin_cfg", use_container_width=True):
+            if st.button("💾 حفظ الإعدادات", key="btn_save_admin_cfg", use_container_width=True):
                 pin_ok = True
                 if new_pin_in.strip():
-                    if new_pin_in.strip() != confirm_pin_in.strip():
-                        st.error("❌ الرمز السري الجديد وتأكيده غير متطابقين")
-                        pin_ok = False
-                    elif len(new_pin_in.strip()) < 8:
-                        st.error("❌ يجب أن يتكون الرمز السري من 8 رموز على الأقل")
+                    if new_pin_in.strip() != confirm_pin_in.strip() or len(new_pin_in.strip()) < 8:
+                        st.error("❌ تحقق من تطابق وطول الرمز الجديد (8+).")
                         pin_ok = False
                     else:
                         cfg["admin_pin_hash"] = hash_admin_secret(new_pin_in.strip())
@@ -462,21 +399,14 @@ with col_side_panel:
                     cfg["osiris_telegram_channels"] = osiris_tg_in.strip()
                     cfg["enable_gdelt"] = bool(enable_gdelt_in)
                     save_credentials(cfg)
-                    st.success("✅ تم حفظ الإعدادات بنجاح")
+                    st.success("✅ تم الحفظ بنجاح")
 
-            st.markdown("##### 🗄️ النسخ الاحتياطي للأرشيف (عند الطلب)")
-            if st.button("📦 تجهيز ملف النسخة الاحتياطية (JSON)", key="btn_prep_backup", use_container_width=True):
+            if st.button("📦 تجهيز نسخة احتياطية JSON", key="btn_prep_backup", use_container_width=True):
                 st.session_state["_backup_json_bytes"] = json.dumps(all_articles, ensure_ascii=False, indent=2).encode("utf-8")
             if st.session_state.get("_backup_json_bytes"):
-                st.download_button(
-                    "⬇️ تحميل أرشيف البيانات (JSON)",
-                    data=st.session_state["_backup_json_bytes"],
-                    file_name="justice_monitor_backup.json",
-                    mime="application/json",
-                    use_container_width=True,
-                )
+                st.download_button("⬇️ تحميل JSON", data=st.session_state["_backup_json_bytes"], file_name="justice_monitor_backup.json", mime="application/json", use_container_width=True)
 
-            uploaded_backup = st.file_uploader("⬆️ استعادة أرشيف JSON (حد أقصى 10MB)", type=["json"])
+            uploaded_backup = st.file_uploader("⬆️ استعادة JSON (حد 10MB)", type=["json"])
             if uploaded_backup is not None:
                 ok_b, err_b, cleaned_records = validate_backup_payload(uploaded_backup.read())
                 if not ok_b:
@@ -486,391 +416,374 @@ with col_side_panel:
                         json.dump(cleaned_records, f, ensure_ascii=False, indent=2)
                     init_db(force=True)
                     _bump_ui_cache()
-                    st.success(f"✅ تمت استعادة {len(cleaned_records)} سجل بنجاح بعد التحقق الأمني.")
+                    st.success(f"✅ استُعيد {len(cleaned_records)} سجل.")
                     st.rerun()
 
 # ---------------------------------------------------------------------
-# 4. القسم الرئيسي: البحث والفلاتر والأدوات الاستخباراتية والتقارير
+# 3. الهيدر المؤسساتي وشريط التصنيفات العلوية الأنيق (5 فئات رئيسية)
 # ---------------------------------------------------------------------
-with col_main_feed:
-    radar_placeholder = st.empty()
-    progress_placeholder = st.empty()
-    done_placeholder = st.empty()
+last_auto_ts = float(monitor_state.get("last_auto_run", 0))
+last_auto_label = format_relative_arabic(last_auto_ts) if last_auto_ts > 0 else "مزامنة سحابية نشطة"
+ma_clock_hdr = _get_morocco_now().strftime("%Y-%m-%d • %H:%M")
 
-    def execute_interactive_scan(mode_key: str) -> None:
-        clear_stop_scan()
-        rt_state["active_scan"] = mode_key
-        s_period = st.session_state.get("session_search_period", cfg.get("search_period", "آخر 7 أيام"))
+render_html(f"""
+<div class="hero-glass" dir="rtl">
+    <div>
+        <h1 class="hero-title">⚖️ المرصد القضائي والإعلامي</h1>
+        <div style="font-size:0.82rem;color:#94a3b8;font-weight:600;margin-top:2px;">
+            منظومة الرصد القضائي الوطني والدولي وتتبع قنوات يوتيوب • توقيت المغرب: <span dir="ltr" style="color:#f3e5ab;">{ma_clock_hdr}</span>
+        </div>
+    </div>
+    <div class="status-pill" dir="rtl">
+        <span class="pulse-dot"></span>
+        <span>{html.escape(last_auto_label)}</span>
+    </div>
+</div>
+""")
 
-        def update_ui_progress(pct: float, status_msg: str) -> None:
-            pct_int = max(5, min(100, int(pct * 100)))
-            render_html(
-                f"""
-                <div class="radar-panel" dir="rtl">
-                    <div class="radar-scanner"></div>
-                    <div style="flex:1;direction:rtl;text-align:right;">
-                        <div style="font-size:1rem;font-weight:800;color:#f3e5ab;margin-bottom:3px;">
-                            📡 {html.escape(clean_display_text(status_msg))}
-                        </div>
-                        <div style="font-size:0.82rem;color:#cbd5e1;">
-                            مسح ذكي بزاوية 360° ({html.escape(s_period)})... ({pct_int}%)
-                        </div>
-                    </div>
-                </div>
-                """,
-                target=radar_placeholder,
-            )
-            progress_placeholder.progress(pct_int / 100.0)
+# شريط ملاحة علوي نظيف وموحد (5 فئات رئيسية فقط بدون تكدس أو التفاف)
+QUICK_NAV_CARDS = [
+    ("all", f"🌐 الكل ({len(live_articles)})"),
+    ("press", f"📰 الوطنية ({len(press_live)})"),
+    ("intl", f"🌍 الدولية ({len(intl_live)})"),
+    ("yt", f"🟥 يوتيوب ({len(yt_live)})"),
+    ("target", f"🎯 المخصص ({len(target_live)})"),
+    ("archive", f"🗄️ الأرشيف ({len(archive_articles)})"),
+]
 
-        kw = st.session_state.get("session_kw_input", cfg.get("keywords_input", ""))
-        collected = []
-        is_target_mode = mode_key == "target"
+nav_cols = st.columns(len(QUICK_NAV_CARDS), gap="small")
+for idx_nc, (nc_key, nc_label) in enumerate(QUICK_NAV_CARDS):
+    with nav_cols[idx_nc]:
+        is_active_nc = st.session_state["selected_nav_mode"] == nc_key
+        if st.button(
+            nc_label,
+            key=f"quick_nav_card_{nc_key}",
+            type="primary" if is_active_nc else "secondary",
+            use_container_width=True,
+        ):
+            _switch_active_view(nc_key)
+            st.rerun()
 
-        if mode_key == "all":
-            steps = [
-                ("الصحف المغربية", lambda cb: scrape_moroccan_press(kw, s_period, cb)),
-                ("الصحافة الدولية", lambda cb: scrape_international_press(kw, s_period, cb)),
-                ("قنوات تلغرام المفتوحة (OSINT)", lambda cb: scrape_telegram_osint_channels(kw, s_period, cb)),
-                ("بوابة GDELT العالمية", lambda cb: scrape_gdelt_live_events(kw, s_period, cb) if cfg.get("enable_gdelt", True) else []),
-                ("يوتيوب", lambda cb: scrape_youtube_platform(kw, s_period, cb)),
-                ("فيسبوك", lambda cb: scrape_facebook_platform(kw, s_period, cb)),
-                ("منصة إكس", lambda cb: scrape_x_platform(kw, s_period, cb)),
-                ("تيك توك وإنستغرام ولينكدإن", lambda cb: scrape_other_platforms(kw, s_period, cb)),
-                ("الروابط والقنوات المخصصة", lambda cb: scrape_custom_targets(custom_targets, kw, s_period, cb)),
-            ]
-            for s_idx, (_, s_fn) in enumerate(steps):
-                if is_stop_requested():
-                    break
-                base_p = s_idx / len(steps)
-                span_p = 1.0 / len(steps)
-                collected.extend(s_fn(lambda sub_p, msg, bp=base_p, sp=span_p: update_ui_progress(bp + sub_p * sp, msg)))
-        elif mode_key == "press":
-            collected = scrape_moroccan_press(kw, s_period, update_ui_progress)
-        elif mode_key == "intl":
-            collected = scrape_international_press(kw, s_period, update_ui_progress)
-            if cfg.get("enable_gdelt", True) and not is_stop_requested():
-                collected.extend(scrape_gdelt_live_events(kw, s_period, update_ui_progress))
-        elif mode_key == "tg_osint":
-            collected = scrape_telegram_osint_channels(kw, s_period, update_ui_progress)
-        elif mode_key == "fb":
-            collected = scrape_facebook_platform(kw, s_period, update_ui_progress)
-        elif mode_key == "x":
-            collected = scrape_x_platform(kw, s_period, update_ui_progress)
-        elif mode_key == "yt":
-            collected = scrape_youtube_platform(kw, s_period, update_ui_progress)
-        elif mode_key == "other":
-            collected = scrape_other_platforms(kw, s_period, update_ui_progress)
-        elif mode_key == "target":
-            collected = scrape_custom_targets(custom_targets, kw, s_period, update_ui_progress)
-        elif mode_key == "web_keyword":
-            active_kw_q = (st.session_state.get("global_site_search") or kw or "").strip()
-            collected = scrape_open_web_keyword(active_kw_q, s_period, update_ui_progress)
+# ---------------------------------------------------------------------
+# 4. منطقة العرض الرئيسية (عرض كامل 100% بعد تفعيل st.sidebar الأصلي)
+# ---------------------------------------------------------------------
+radar_placeholder = st.empty()
+progress_placeholder = st.empty()
+done_placeholder = st.empty()
 
-        if not is_stop_requested():
-            update_ui_progress(0.94, "استخراج صور المقالات ومتونها وتلخيصها عبر Gemini AI...")
-            is_web_kw = mode_key == "web_keyword"
-            added_count = quick_process_and_save(collected, cfg, is_target_run=is_target_mode, open_web_keyword=is_web_kw)
-            if is_web_kw:
-                translated_kw_list = []
-                for _wk_item in collected[:30]:
-                    _ar_t, _ar_s = _ensure_arabic_title_and_summary(_wk_item, fast_render=False)
-                    _wk_item["title"] = _ar_t
-                    _wk_item["summary"] = _ar_s
-                    _wk_item["category"] = "رصد حر بالويب"
-                    translated_kw_list.append(_wk_item)
-                st.session_state["last_web_keyword_results"] = translated_kw_list
-                st.session_state["last_web_keyword_query"] = (st.session_state.get("global_site_search") or kw or "").strip()
-                st.session_state["last_web_keyword_period"] = s_period
-            _bump_ui_cache()
-            update_ui_progress(1.0, "اكتملت عملية الرصد بنجاح")
-            time.sleep(0.2)
-            rt_state["last_done_mode"] = mode_key
-            rt_state["last_done_count"] = added_count
-            rt_state["last_done_ts"] = time.time()
-        else:
-            rt_state["last_done_mode"] = "stopped"
-            rt_state["last_done_count"] = 0
-            rt_state["last_done_ts"] = time.time()
 
-        rt_state["active_scan"] = None
-        radar_placeholder.empty()
-        progress_placeholder.empty()
+def execute_interactive_scan(mode_key: str) -> None:
+    clear_stop_scan()
+    rt_state["active_scan"] = mode_key
+    s_period = st.session_state.get("session_search_period", cfg.get("search_period", "آخر 7 أيام"))
 
-    if triggered_mode:
-        execute_interactive_scan(triggered_mode)
-        st.rerun()
+    def update_ui_progress(pct: float, status_msg: str) -> None:
+        pct_int = max(5, min(100, int(pct * 100)))
+        render_html(
+            f'<div class="radar-panel" dir="rtl"><div class="radar-scanner"></div>'
+            f'<div style="flex:1;"><div style="font-size:0.95rem;font-weight:800;color:#f3e5ab;">📡 {html.escape(clean_display_text(status_msg))}</div>'
+            f'<div style="font-size:0.78rem;color:#cbd5e1;">مسح ذكي ({html.escape(s_period)})... ({pct_int}%)</div></div></div>',
+            target=radar_placeholder,
+        )
+        progress_placeholder.progress(pct_int / 100.0)
 
-    if time.time() - float(rt_state.get("last_done_ts", 0)) < 25:
-        if rt_state.get("last_done_mode") == "stopped":
-            render_html('<div class="done-banner" dir="rtl" style="background:rgba(127,29,29,0.85);border-color:#f87171;"><span>🛑 تم إيقاف عملية الرصد بطلب من المستخدم</span><span>STOPPED</span></div>', target=done_placeholder)
-        elif rt_state.get("last_done_mode"):
-            c_new = int(rt_state.get("last_done_count", 0))
-            render_html(f'<div class="done-banner" dir="rtl"><span>✨ تـم بنجاح / DONE — تم رصد وتحديث القاعدة ({c_new} منشور/خبر جديد)</span><span>100% DONE ✅</span></div>', target=done_placeholder)
+    kw = st.session_state.get("session_kw_input", cfg.get("keywords_input", ""))
+    collected = []
+    is_target_mode = mode_key == "target"
 
-    mode_feeds_map = {
-        "all": (live_articles, "جميع الأخبار النشطة (الرصد الشامل)"),
-        "press": (press_live, "الصحف والمواقع الوطنية المغربية"),
-        "intl": (intl_live, "الصحافة الدولية — جميع الدول"),
-        "intl_ma": ([a for a in intl_live if a.get("_intl_topic") == "يتطرق للمغرب" or a.get("category") == "يتطرق للمغرب"], "الصحافة الدولية — أخبار تتطرق للمغرب"),
-        "intl_us": ([a for a in intl_live if a.get("_intl_country") == "الولايات المتحدة"], "الصحافة الأمريكية (USA)"),
-        "intl_fr": ([a for a in intl_live if a.get("_intl_country") == "فرنسا"], "الصحافة الفرنسية (France)"),
-        "intl_es": ([a for a in intl_live if a.get("_intl_country") == "إسبانيا"], "الصحافة الإسبانية (Spain)"),
-        "intl_dz": ([a for a in intl_live if a.get("_intl_country") == "الجزائر"], "الصحافة الجزائرية (Algeria)"),
-        "intl_gl": ([a for a in intl_live if a.get("_intl_country") == "دولي"], "المحاكم والهيئات الدولية (CIJ / CPI / CJUE)"),
-        "tg_osint": (tg_osint_live, "قنوات تلغرام المفتوحة (OSINT — t.me/s)"),
-        "fb": (fb_live, "منصة فيسبوك — الصفحات والمنشورات القضائية"),
-        "x": (x_live, "منصة إكس (X) — التغريدات والحسابات"),
-        "yt": (yt_live, "منصة يوتيوب — القنوات والفيديوهات"),
-        "other": (other_live, "منصات رقمية أخرى — تيك توك • إنستغرام • لينكدإن"),
-        "target": (target_live, "الرصد المخصص — القنوات والصفحات المحددة"),
-        "archive": (archive_articles, "الأرشيف الشامل للأخبار السابقة (+24 ساعة)"),
-    }
-    active_feed_list, active_feed_title = mode_feeds_map.get(selected_mode_key, (live_articles, "جميع الأخبار النشطة"))
-    displayed_articles = list(active_feed_list)
+    if mode_key == "all":
+        steps = [
+            ("الصحف المغربية", lambda cb: scrape_moroccan_press(kw, s_period, cb)),
+            ("الصحافة الدولية", lambda cb: scrape_international_press(kw, s_period, cb)),
+            ("قنوات تلغرام OSINT", lambda cb: scrape_telegram_osint_channels(kw, s_period, cb)),
+            ("بوابة GDELT", lambda cb: scrape_gdelt_live_events(kw, s_period, cb) if cfg.get("enable_gdelt", True) else []),
+            ("يوتيوب", lambda cb: scrape_youtube_platform(kw, s_period, cb)),
+            ("فيسبوك", lambda cb: scrape_facebook_platform(kw, s_period, cb)),
+            ("منصة إكس", lambda cb: scrape_x_platform(kw, s_period, cb)),
+            ("منصات أخرى", lambda cb: scrape_other_platforms(kw, s_period, cb)),
+            ("الروابط المخصصة", lambda cb: scrape_custom_targets(custom_targets, kw, s_period, cb)),
+        ]
+        for s_idx, (_, s_fn) in enumerate(steps):
+            if is_stop_requested():
+                break
+            base_p, span_p = s_idx / len(steps), 1.0 / len(steps)
+            collected.extend(s_fn(lambda sub_p, msg, bp=base_p, sp=span_p: update_ui_progress(bp + sub_p * sp, msg)))
+    elif mode_key == "press":
+        collected = scrape_moroccan_press(kw, s_period, update_ui_progress)
+    elif mode_key == "intl":
+        collected = scrape_international_press(kw, s_period, update_ui_progress)
+        if cfg.get("enable_gdelt", True) and not is_stop_requested():
+            collected.extend(scrape_gdelt_live_events(kw, s_period, update_ui_progress))
+    elif mode_key == "tg_osint":
+        collected = scrape_telegram_osint_channels(kw, s_period, update_ui_progress)
+    elif mode_key == "fb":
+        collected = scrape_facebook_platform(kw, s_period, update_ui_progress)
+    elif mode_key == "x":
+        collected = scrape_x_platform(kw, s_period, update_ui_progress)
+    elif mode_key == "yt":
+        collected = scrape_youtube_platform(kw, s_period, update_ui_progress)
+    elif mode_key == "other":
+        collected = scrape_other_platforms(kw, s_period, update_ui_progress)
+    elif mode_key == "target":
+        collected = scrape_custom_targets(custom_targets, kw, s_period, update_ui_progress)
+    elif mode_key == "web_keyword":
+        active_kw_q = (st.session_state.get("global_site_search") or kw or "").strip()
+        collected = scrape_open_web_keyword(active_kw_q, s_period, update_ui_progress)
 
-    if "global_site_search" not in st.session_state:
-        st.session_state["global_site_search"] = ""
+    if not is_stop_requested():
+        update_ui_progress(0.94, "تحليل وتلخيص الأخبار عبر Gemini AI...")
+        is_web_kw = mode_key == "web_keyword"
+        added_count = quick_process_and_save(collected, cfg, is_target_run=is_target_mode, open_web_keyword=is_web_kw)
+        if is_web_kw:
+            translated_kw_list = []
+            for _wk_item in collected[:30]:
+                _ar_t, _ar_s = _ensure_arabic_title_and_summary(_wk_item, fast_render=False)
+                _wk_item["title"], _wk_item["summary"], _wk_item["category"] = _ar_t, _ar_s, "رصد حر بالويب"
+                translated_kw_list.append(_wk_item)
+            st.session_state["last_web_keyword_results"] = translated_kw_list
+            st.session_state["last_web_keyword_query"] = (st.session_state.get("global_site_search") or kw or "").strip()
+            st.session_state["last_web_keyword_period"] = s_period
+        _bump_ui_cache()
+        rt_state["last_done_mode"], rt_state["last_done_count"], rt_state["last_done_ts"] = mode_key, added_count, time.time()
+    else:
+        rt_state["last_done_mode"], rt_state["last_done_count"], rt_state["last_done_ts"] = "stopped", 0, time.time()
 
-    with st.form("main_keyword_hub_form", clear_on_submit=False):
-        col_kw_box, col_btn_search, col_btn_webscan, col_btn_reset = st.columns([2.7, 1.15, 1.35, 0.7])
-        with col_kw_box:
-            kw_form_val = st.text_input(
-                "أدخل الكلمة أو الكلمات المفتاحية للبحث أو الرصد:",
-                value=st.session_state.get("global_site_search", ""),
-                placeholder="✍️ اكتب الكلمة المفتاحية (مثال: المجلس الأعلى، محكمة النقض، المغرب)...",
-                label_visibility="collapsed",
-            )
-        with col_btn_search:
-            search_clicked = st.form_submit_button("🔎 بحث في المرصد", type="primary", use_container_width=True)
-        with col_btn_webscan:
-            webscan_clicked = st.form_submit_button("📡 رصد في الويب", type="primary", use_container_width=True)
-        with col_btn_reset:
-            reset_clicked = st.form_submit_button("🔄 مسح", use_container_width=True)
+    rt_state["active_scan"] = None
+    radar_placeholder.empty()
+    progress_placeholder.empty()
 
-    if reset_clicked:
-        st.session_state["global_site_search"] = ""
-        st.session_state.pop("last_web_keyword_results", None)
-        st.session_state.pop("last_web_keyword_query", None)
-        for k_f, v_f in [("adv_filter_country", "الكل"), ("adv_filter_geo", "الكل"), ("adv_filter_topic", "الكل"), ("adv_filter_source", "الكل"), ("adv_filter_time", "كل الأوقات")]:
-            st.session_state[k_f] = v_f
-        st.session_state["feed_page_limit"] = 15
-        st.rerun()
-    elif search_clicked:
-        st.session_state["global_site_search"] = (kw_form_val or "").strip()
-        st.session_state["feed_page_limit"] = 20
-    elif webscan_clicked:
-        entered_kw = (kw_form_val or "").strip()
-        st.session_state["global_site_search"] = entered_kw
-        st.session_state["session_kw_input"] = entered_kw
-        clear_stop_scan()
-        execute_interactive_scan("web_keyword" if entered_kw else scan_target_key)
-        st.rerun()
 
-    global_search_q = st.session_state.get("global_site_search", "")
+if triggered_mode:
+    execute_interactive_scan(triggered_mode)
+    st.rerun()
 
-    col_gs_scope, col_gs_sort = st.columns(2)
-    with col_gs_scope:
+if time.time() - float(rt_state.get("last_done_ts", 0)) < 25:
+    if rt_state.get("last_done_mode") == "stopped":
+        render_html('<div class="done-banner" dir="rtl" style="background:rgba(127,29,29,0.85);border-color:#f87171;"><span>🛑 تم إيقاف عملية الرصد</span><span>STOPPED</span></div>', target=done_placeholder)
+    elif rt_state.get("last_done_mode"):
+        render_html(f'<div class="done-banner" dir="rtl"><span>✨ اكتمل الرصد — أُضيف {int(rt_state.get("last_done_count", 0))} عنصر جديد</span><span>DONE ✅</span></div>', target=done_placeholder)
+
+mode_feeds_map = {
+    "all": (live_articles, "جميع الأخبار النشطة (الرصد الشامل)"),
+    "press": (press_live, "الصحف والمواقع الوطنية المغربية"),
+    "intl": (intl_live, "الصحافة الدولية — جميع الدول"),
+    "intl_ma": ([a for a in intl_live if a.get("_intl_topic") == "يتطرق للمغرب" or a.get("category") == "يتطرق للمغرب"], "الصحافة الدولية — أخبار تتطرق للمغرب"),
+    "intl_us": ([a for a in intl_live if a.get("_intl_country") == "الولايات المتحدة"], "الصحافة الأمريكية"),
+    "intl_fr": ([a for a in intl_live if a.get("_intl_country") == "فرنسا"], "الصحافة الفرنسية"),
+    "intl_es": ([a for a in intl_live if a.get("_intl_country") == "إسبانيا"], "الصحافة الإسبانية"),
+    "intl_dz": ([a for a in intl_live if a.get("_intl_country") == "الجزائر"], "الصحافة الجزائرية"),
+    "intl_gl": ([a for a in intl_live if a.get("_intl_country") == "دولي"], "المحاكم والهيئات الدولية"),
+    "tg_osint": (tg_osint_live, "قنوات تلغرام المفتوحة (OSINT)"),
+    "fb": (fb_live, "منصة فيسبوك"),
+    "x": (x_live, "منصة إكس (X)"),
+    "yt": (yt_live, "منصة يوتيوب — القنوات والفيديوهات"),
+    "other": (other_live, "منصات رقمية أخرى"),
+    "target": (target_live, "الرصد المخصص — القنوات والصفحات المحددة"),
+    "archive": (archive_articles, "الأرشيف الشامل (+24 ساعة)"),
+}
+active_feed_list, active_feed_title = mode_feeds_map.get(selected_mode_key, (live_articles, "جميع الأخبار النشطة"))
+displayed_articles = list(active_feed_list)
+
+if "global_site_search" not in st.session_state:
+    st.session_state["global_site_search"] = ""
+
+with st.form("main_keyword_hub_form", clear_on_submit=False):
+    col_kw_box, col_btn_search, col_btn_webscan, col_btn_reset = st.columns([3.2, 1.0, 1.15, 0.65], gap="small")
+    with col_kw_box:
+        kw_form_val = st.text_input(
+            "بحث أو رصد:",
+            value=st.session_state.get("global_site_search", ""),
+            placeholder="🔎 ابحث في المرصد أو ارصد كلمة في الويب (مثال: المجلس الأعلى، محكمة النقض)...",
+            label_visibility="collapsed",
+        )
+    with col_btn_search:
+        search_clicked = st.form_submit_button("🔎 بحث", type="primary", use_container_width=True)
+    with col_btn_webscan:
+        webscan_clicked = st.form_submit_button("📡 رصد بالويب", use_container_width=True)
+    with col_btn_reset:
+        reset_clicked = st.form_submit_button("🔄 مسح", use_container_width=True)
+
+if reset_clicked:
+    st.session_state["global_site_search"] = ""
+    st.session_state.pop("last_web_keyword_results", None)
+    st.session_state.pop("last_web_keyword_query", None)
+    for k_f, v_f in [("adv_filter_country", "الكل"), ("adv_filter_geo", "الكل"), ("adv_filter_topic", "الكل"), ("adv_filter_source", "الكل"), ("adv_filter_time", "كل الأوقات")]:
+        st.session_state[k_f] = v_f
+    st.session_state["feed_page_limit"] = 15
+    st.rerun()
+elif search_clicked:
+    st.session_state["global_site_search"] = (kw_form_val or "").strip()
+    st.session_state["feed_page_limit"] = 20
+elif webscan_clicked:
+    entered_kw = (kw_form_val or "").strip()
+    st.session_state["global_site_search"] = entered_kw
+    st.session_state["session_kw_input"] = entered_kw
+    clear_stop_scan()
+    execute_interactive_scan("web_keyword" if entered_kw else scan_target_key)
+    st.rerun()
+
+global_search_q = st.session_state.get("global_site_search", "")
+
+available_sources = sorted({clean_display_text(a.get("source_name") or "") for a in displayed_articles if clean_display_text(a.get("source_name") or "")})
+available_geos = sorted({clean_display_text(a.get("geo_region") or "") for a in displayed_articles if clean_display_text(a.get("geo_region") or "") and clean_display_text(a.get("geo_region") or "") != "غير محدد جغرافياً"})
+
+with st.expander("🎛️ الفلاتر المتقدمة وخيارات الترتيب", expanded=False):
+    c_f1, c_f2, c_f3 = st.columns(3, gap="small")
+    with c_f1:
         search_scope = st.selectbox("📂 نطاق البحث:", options=["في جميع الأخبار النشطة والأرشيف", "في القسم المعروض حالياً", "في الأخبار النشطة فقط", "في الأرشيف فقط"], key="global_search_scope")
-    with col_gs_sort:
-        sort_order = st.selectbox("↕️ ترتيب النتائج:", options=["الأحدث نشراً أولاً", "الأحدث رصداً أولاً", "الأقدم أولاً"], key="global_sort_order")
-
-    available_sources = sorted({clean_display_text(a.get("source_name") or "") for a in displayed_articles if clean_display_text(a.get("source_name") or "")})
-    available_geos = sorted({clean_display_text(a.get("geo_region") or "") for a in displayed_articles if clean_display_text(a.get("geo_region") or "") and clean_display_text(a.get("geo_region") or "") != "غير محدد جغرافياً"})
-
-    col_af_country, col_af_geo, col_af_topic, col_af_source, col_af_time = st.columns(5)
-    with col_af_country:
-        adv_country = st.selectbox("🌍 الدولة:", options=["الكل", "المغرب", "الولايات المتحدة", "فرنسا", "إسبانيا", "الجزائر", "دولي"], key="adv_filter_country")
-    with col_af_geo:
-        adv_geo = st.selectbox("📍 الجهة / المنطقة:", options=["الكل"] + available_geos, key="adv_filter_geo")
-    with col_af_topic:
-        adv_topic = st.selectbox("⚖️ الموضوع:", options=["الكل", "شؤون قضائية ومحاكم", "يتطرق للمغرب", "قضاء دولي", "قضايا وتسليم واتفاقيات"], key="adv_filter_topic")
-    with col_af_source:
-        adv_source = st.selectbox("🗞️ المصدر:", options=["الكل"] + available_sources[:80], key="adv_filter_source")
-    with col_af_time:
+    with c_f2:
+        sort_order = st.selectbox("↕️ الترتيب:", options=["الأحدث نشراً أولاً", "الأحدث رصداً أولاً", "الأقدم أولاً"], key="global_sort_order")
+    with c_f3:
         adv_time = st.selectbox("⏱️ وقت النشر:", options=["كل الأوقات", "آخر 6 ساعات", "آخر 24 ساعة", "آخر 3 أيام", "آخر 7 أيام", "آخر 30 يوماً"], key="adv_filter_time")
 
-    if global_search_q.strip():
-        q_gs = global_search_q.strip()
-        # Use SQLite FTS5 first when searching across all articles for sub-millisecond performance
-        if search_scope == "في جميع الأخبار النشطة والأرشيف":
-            fts_hits = search_articles_fts5(q_gs, limit=150)
-            displayed_articles = fts_hits if fts_hits else smart_search_articles(all_articles, q_gs)
-        elif search_scope == "في القسم المعروض حالياً":
-            displayed_articles = smart_search_articles(displayed_articles, q_gs)
-        elif search_scope == "في الأخبار النشطة فقط":
-            displayed_articles = smart_search_articles(live_articles, q_gs)
-        else:
-            displayed_articles = smart_search_articles(archive_articles, q_gs)
+    c_a1, c_a2, c_a3, c_a4 = st.columns(4, gap="small")
+    with c_a1:
+        adv_country = st.selectbox("🌍 الدولة:", options=["الكل", "المغرب", "الولايات المتحدة", "فرنسا", "إسبانيا", "الجزائر", "دولي"], key="adv_filter_country")
+    with c_a2:
+        adv_geo = st.selectbox("📍 الجهة:", options=["الكل"] + available_geos, key="adv_filter_geo")
+    with c_a3:
+        adv_topic = st.selectbox("⚖️ الموضوع:", options=["الكل", "شؤون قضائية ومحاكم", "يتطرق للمغرب", "قضاء دولي", "قضايا وتسليم واتفاقيات"], key="adv_filter_topic")
+    with c_a4:
+        adv_source = st.selectbox("🗞️ المصدر:", options=["الكل"] + available_sources[:80], key="adv_filter_source")
 
-    if adv_geo != "الكل":
-        displayed_articles = [a for a in displayed_articles if clean_display_text(a.get("geo_region") or "") == adv_geo or clean_display_text(a.get("geo_city") or "") == adv_geo]
-    if adv_country != "الكل":
-        displayed_articles = [a for a in displayed_articles if (a.get("_intl_country") or detect_article_country_and_topic(a.get("title", ""), a.get("raw_snippet", ""), a.get("url", ""), a.get("source_name", ""), a.get("platform", ""))[0]) == adv_country]
-    if adv_topic != "الكل":
-        displayed_articles = [a for a in displayed_articles if adv_topic in str(a.get("category", "")) or (a.get("_intl_topic") or detect_article_country_and_topic(a.get("title", ""), a.get("raw_snippet", ""), a.get("url", ""), a.get("source_name", ""), a.get("platform", ""))[1]) == adv_topic]
-    if adv_source != "الكل":
-        displayed_articles = [a for a in displayed_articles if clean_display_text(a.get("source_name") or "") == adv_source]
-    if adv_time != "كل الأوقات":
-        time_win_map = {"آخر 6 ساعات": 6 * 3600, "آخر 24 ساعة": 24 * 3600, "آخر 3 أيام": 3 * 86400, "آخر 7 أيام": 7 * 86400, "آخر 30 يوماً": 30 * 86400}
-        max_age_sec = time_win_map.get(adv_time, 0)
-        if max_age_sec > 0:
-            displayed_articles = [a for a in displayed_articles if (now_ts - float(a.get("pub_timestamp") or a.get("created_at") or now_ts)) <= max_age_sec]
+if global_search_q.strip():
+    q_gs = global_search_q.strip()
+    if search_scope == "في جميع الأخبار النشطة والأرشيف":
+        fts_hits = search_articles_fts5(q_gs, limit=150)
+        displayed_articles = fts_hits if fts_hits else smart_search_articles(all_articles, q_gs)
+    elif search_scope == "في القسم المعروض حالياً":
+        displayed_articles = smart_search_articles(displayed_articles, q_gs)
+    elif search_scope == "في الأخبار النشطة فقط":
+        displayed_articles = smart_search_articles(live_articles, q_gs)
+    else:
+        displayed_articles = smart_search_articles(archive_articles, q_gs)
 
-    if not global_search_q.strip():
-        if sort_order == "الأحدث رصداً أولاً":
-            displayed_articles.sort(key=lambda x: float(x.get("created_at") or x.get("pub_timestamp") or 0), reverse=True)
-        elif sort_order == "الأقدم أولاً":
-            displayed_articles.sort(key=lambda x: float(x.get("pub_timestamp") or 0), reverse=False)
-        else:
-            displayed_articles.sort(key=lambda x: float(x.get("pub_timestamp") or 0), reverse=True)
+if adv_geo != "الكل":
+    displayed_articles = [a for a in displayed_articles if clean_display_text(a.get("geo_region") or "") == adv_geo or clean_display_text(a.get("geo_city") or "") == adv_geo]
+if adv_country != "الكل":
+    displayed_articles = [a for a in displayed_articles if (a.get("_intl_country") or detect_article_country_and_topic(a.get("title", ""), a.get("raw_snippet", ""), a.get("url", ""), a.get("source_name", ""), a.get("platform", ""))[0]) == adv_country]
+if adv_topic != "الكل":
+    displayed_articles = [a for a in displayed_articles if adv_topic in str(a.get("category", "")) or (a.get("_intl_topic") or detect_article_country_and_topic(a.get("title", ""), a.get("raw_snippet", ""), a.get("url", ""), a.get("source_name", ""), a.get("platform", ""))[1]) == adv_topic]
+if adv_source != "الكل":
+    displayed_articles = [a for a in displayed_articles if clean_display_text(a.get("source_name") or "") == adv_source]
+if adv_time != "كل الأوقات":
+    time_win_map = {"آخر 6 ساعات": 6 * 3600, "آخر 24 ساعة": 24 * 3600, "آخر 3 أيام": 3 * 86400, "آخر 7 أيام": 7 * 86400, "آخر 30 يوماً": 30 * 86400}
+    max_age_sec = time_win_map.get(adv_time, 0)
+    if max_age_sec > 0:
+        displayed_articles = [a for a in displayed_articles if (now_ts - float(a.get("pub_timestamp") or a.get("created_at") or now_ts)) <= max_age_sec]
 
-    # الأدوات الاستخباراتية وفحص العقوبات (مع حماية SSRF في inspect_domain_recon)
-    with st.expander("🛡️ فحص الكيانات والعقوبات الدولية (OpenSanctions / OFAC SDN) والتحقق من المواقع", expanded=False):
-        tab_sanctions, tab_recon = st.tabs(["⚖️ فحص قوائم العقوبات (OFAC)", "🌐 فحص النطاقات وموثوقية المواقع (RECON)"])
+if not global_search_q.strip():
+    if sort_order == "الأحدث رصداً أولاً":
+        displayed_articles.sort(key=lambda x: float(x.get("created_at") or x.get("pub_timestamp") or 0), reverse=True)
+    elif sort_order == "الأقدم أولاً":
+        displayed_articles.sort(key=lambda x: float(x.get("pub_timestamp") or 0), reverse=False)
+    else:
+        displayed_articles.sort(key=lambda x: float(x.get("pub_timestamp") or 0), reverse=True)
+
+# أدوات الاستقصاء والتقارير اليومية في صف منظّم
+col_tools_1, col_tools_2 = st.columns(2, gap="small")
+with col_tools_1:
+    with st.expander("🛡️ فحص العقوبات (OFAC) والنطاقات (RECON)", expanded=False):
+        tab_sanctions, tab_recon = st.tabs(["⚖️ قوائم العقوبات", "🌐 فحص النطاقات"])
         with tab_sanctions:
             with st.form("opensanctions_search_form", clear_on_submit=False):
-                col_os_q, col_os_type, col_os_btn = st.columns([2.2, 1.4, 1.0])
-                with col_os_q:
-                    os_query = st.text_input("اسم الشخص أو الشركة أو الكيان أو السفينة:", key="os_sanctions_query_in")
-                with col_os_type:
-                    os_schema = st.selectbox("نوع الكيان:", options=["الكل", "أشخاص (Person)", "شركات ومنظمات (Company / Organization)", "سفن وطائرات (Vessel / Aircraft)"], key="os_sanctions_schema_in")
-                with col_os_btn:
-                    st.markdown("<div style='height:26px;'></div>", unsafe_allow_html=True)
-                    os_submitted = st.form_submit_button("🔎 فحص فوري", type="primary", use_container_width=True)
+                os_query = st.text_input("اسم الشخص أو الكيان:", key="os_sanctions_query_in")
+                os_schema = st.selectbox("النوع:", options=["الكل", "أشخاص (Person)", "شركات ومنظمات (Company / Organization)", "سفن وطائرات (Vessel / Aircraft)"], key="os_sanctions_schema_in")
+                os_submitted = st.form_submit_button("🔎 فحص فوري", type="primary", use_container_width=True)
             if os_submitted and os_query.strip():
-                with st.spinner("جاري مطابقة الكيان مع قاعدة بيانات OpenSanctions / OFAC SDN..."):
+                with st.spinner("جاري المطابقة..."):
                     os_hits, os_total, os_src = search_opensanctions_entities(os_query.strip(), schema_filter=os_schema, limit=25)
                 if os_hits:
-                    st.warning(f"⚠️ تم العثور على {len(os_hits)} تطابق(ات) ضمن {os_total:,} سجل في {os_src}:")
-                    for h_item in os_hits:
-                        render_html(
-                            f'<div style="background:rgba(127,29,29,0.28);border:1px solid rgba(248,113,113,0.55);border-right:4px solid #ef4444;border-radius:10px;padding:10px 14px;margin-bottom:8px;" dir="rtl">'
-                            f'<strong style="color:#fecaca;">🚨 {html.escape(h_item["name"])}</strong> '
-                            f'<span style="background:#991b1b;color:#fff;font-size:0.74rem;padding:2px 8px;border-radius:999px;">OFAC SDN ({html.escape(h_item["schema"])})</span>'
-                            f'<div style="font-size:0.8rem;color:#e2e8f0;margin-top:4px;">الدول: {html.escape(h_item.get("countries") or "غير محدد")} • بدائل: {html.escape((h_item.get("aliases") or "لا يوجد")[:180])}</div></div>'
-                        )
+                    st.warning(f"⚠️ {len(os_hits)} تطابق ضمن {os_total:,} سجل:")
+                    for h_item in os_hits[:10]:
+                        render_html(f'<div style="background:rgba(127,29,29,0.28);border-right:3px solid #ef4444;border-radius:8px;padding:8px 12px;margin-bottom:6px;" dir="rtl"><strong style="color:#fecaca;">🚨 {html.escape(h_item["name"])}</strong> ({html.escape(h_item["schema"])})</div>')
                 else:
-                    st.success(f"✅ لا يوجد تطابق مسجل لـ «{os_query.strip()}» ضمن {os_total:,} سجل في {os_src}.")
+                    st.success(f"✅ لا يوجد تطابق لـ «{os_query.strip()}».")
 
         with tab_recon:
             with st.form("recon_domain_form", clear_on_submit=False):
-                col_rc_d, col_rc_b = st.columns([3.0, 1.0])
-                with col_rc_d:
-                    rc_domain_in = st.text_input("أدخل اسم النطاق أو رابط الموقع للتحقق التقني:", placeholder="hespress.com", key="rc_domain_input")
-                with col_rc_b:
-                    st.markdown("<div style='height:26px;'></div>", unsafe_allow_html=True)
-                    rc_submitted = st.form_submit_button("🛰️ فحص النطاق", type="primary", use_container_width=True)
+                rc_domain_in = st.text_input("اسم النطاق أو الرابط:", placeholder="hespress.com", key="rc_domain_input")
+                rc_submitted = st.form_submit_button("🛰️ فحص النطاق", type="primary", use_container_width=True)
             if rc_submitted and rc_domain_in.strip():
-                with st.spinner("جاري فحص DNS وشهادة SSL وبيانات RDAP (مع حماية SSRF)..."):
+                with st.spinner("جاري فحص DNS/SSL/RDAP..."):
                     rc_res = inspect_domain_recon(rc_domain_in.strip())
                 if rc_res.get("error"):
                     st.error(rc_res["error"])
                 else:
                     ips_txt = ", ".join(rc_res.get("ips") or []) or "غير متاح"
                     render_html(
-                        f'<div style="background:rgba(9,28,34,0.9);border:1px solid rgba(45,212,191,0.4);border-radius:10px;padding:12px 14px;" dir="rtl">'
-                        f'<div style="font-size:0.95rem;font-weight:900;color:#f3e5ab;margin-bottom:6px;">🌐 نتائج الفحص التقني: <span dir="ltr">{html.escape(rc_res["host"])}</span></div>'
-                        f'<div style="font-size:0.84rem;color:#e2e8f0;line-height:1.8;">'
-                        f'• <b>عناوين IP:</b> <span dir="ltr">{html.escape(ips_txt)}</span><br/>'
-                        f'• <b>شهادة SSL:</b> {html.escape(rc_res["ssl_issuer"])} (تنتهي: <span dir="ltr">{html.escape(rc_res["ssl_expires"])}</span>)<br/>'
-                        f'• <b>الجهة المسجلة (RDAP):</b> {html.escape(rc_res["rdap_registrar"])}</div></div>'
+                        f'<div style="background:#0c212b;border:1px solid rgba(45,212,191,0.35);border-radius:10px;padding:10px 12px;font-size:0.83rem;line-height:1.8;" dir="rtl">'
+                        f'<b>النطاق:</b> <span dir="ltr">{html.escape(rc_res["host"])}</span><br/>'
+                        f'<b>IP:</b> <span dir="ltr">{html.escape(ips_txt)}</span><br/>'
+                        f'<b>SSL:</b> {html.escape(rc_res["ssl_issuer"])} ({html.escape(rc_res["ssl_expires"])})<br/>'
+                        f'<b>RDAP:</b> {html.escape(rc_res["rdap_registrar"])}</div>'
                     )
 
-    # استوديو التقرير اليومي (توليد PDF/Word عند الطلب فقط + حماية إرسال تلغرام بصلاحية المشرف)
-    with st.expander("📑 التقرير اليومي (21:00) — تصدير PDF / Word وإرسال «جولة في الصحافة» لتلغرام", expanded=False):
-        ma_clock_now = _get_morocco_now()
-        last_rep_dt = monitor_state.get("last_daily_report_date") or "لم يُرسل بعد"
-        render_html(
-            f'<div style="background:rgba(7,25,32,0.85);border:1px solid rgba(212,175,55,0.4);border-right:4px solid #d4af37;border-radius:12px;padding:10px 14px;margin-bottom:10px;" dir="rtl">'
-            f'<div style="font-size:0.94rem;font-weight:900;color:#f3e5ab;">🕘 جدولة التقرير اليومي الآلي: الساعة 21:00 مساءً (توقيت المغرب)</div>'
-            f'<div style="font-size:0.8rem;color:#cbd5e1;margin-top:2px;">التوقيت الحالي بالمغرب: <strong style="color:#6ee7b7;" dir="ltr">{ma_clock_now.strftime("%Y-%m-%d %H:%M")}</strong> • آخر إرسال لتلغرام: <strong style="color:#f3e5ab;" dir="ltr">{html.escape(str(last_rep_dt))}</strong></div></div>'
-        )
+with col_tools_2:
+    with st.expander("📑 التقرير اليومي — تصدير PDF / Word وتلغرام", expanded=False):
         rep_mode_choice = st.selectbox(
-            "📋 نوع التقرير المطلوب:",
-            options=[
-                "تقرير يومي تركيبي شامل (أهم أخبار القضاء الوطني والدولي والمغرب)",
-                "تقرير مخصص بناءً على الفلاتر والنتائج المعروضة حالياً",
-            ],
+            "نوع التقرير:",
+            options=["تقرير يومي تركيبي شامل", "تقرير مخصص للنتائج المعروضة حالياً"],
             key="daily_report_mode_select",
         )
         is_custom_rep = "مخصص" in rep_mode_choice
-        active_filters_desc = f"القسم: {active_feed_title} | الدولة: {adv_country} | الجهة: {adv_geo} | الموضوع: {adv_topic} | المصدر: {adv_source} | الوقت: {adv_time}"
+        active_filters_desc = f"القسم: {active_feed_title} | الدولة: {adv_country} | الموضوع: {adv_topic}"
         rep_source_pool = displayed_articles if is_custom_rep else all_articles
 
-        col_gen_btn, col_tg_btn = st.columns(2)
+        col_gen_btn, col_tg_btn = st.columns(2, gap="small")
         with col_gen_btn:
-            if st.button("✨ توليد ومعاينة التقرير الآن", key="btn_build_daily_report_now", type="primary", use_container_width=True):
-                rep_obj = build_daily_report_data(rep_source_pool, cfg, report_type="custom" if is_custom_rep else "composite", filter_summary=active_filters_desc if is_custom_rep else "")
-                st.session_state["generated_report_obj"] = rep_obj
+            if st.button("✨ توليد التقرير", key="btn_build_daily_report_now", type="primary", use_container_width=True):
+                st.session_state["generated_report_obj"] = build_daily_report_data(rep_source_pool, cfg, report_type="custom" if is_custom_rep else "composite", filter_summary=active_filters_desc if is_custom_rep else "")
                 st.session_state.pop("_cached_pdf_tuple", None)
                 st.session_state.pop("_cached_docx_bytes", None)
         with col_tg_btn:
-            if st.button("✈️ إرسال «جولة في الصحافة» إلى تلغرام الآن", key="btn_send_tg_press_review_now", use_container_width=True):
+            if st.button("✈️ إرسال لتلغرام", key="btn_send_tg_press_review_now", use_container_width=True):
                 if not is_admin:
-                    st.warning("🔒 إرسال التقرير يدوياً إلى تلغرام مخصص للمشرف فقط. افتح قفل الإعدادات أولاً.")
+                    st.warning("🔒 مخصص للمشرف فقط.")
                 else:
-                    tok_r = str(cfg.get("telegram_bot_token") or "").strip()
-                    cid_r = str(cfg.get("telegram_chat_id") or "").strip()
-                    if not tok_r or not cid_r:
-                        st.error("❌ يرجى ضبط Telegram Bot Token و Chat ID في إعدادات المشرف أو Secrets.")
-                    elif send_telegram_daily_press_review(cid_r, tok_r, articles_pool=rep_source_pool, cfg=cfg, report_type="custom" if is_custom_rep else "composite", filter_summary=active_filters_desc if is_custom_rep else ""):
-                        st.success("✅ تم إرسال التقرير اليومي إلى تلغرام بنجاح")
+                    tok_r, cid_r = str(cfg.get("telegram_bot_token") or "").strip(), str(cfg.get("telegram_chat_id") or "").strip()
+                    if tok_r and cid_r and send_telegram_daily_press_review(cid_r, tok_r, articles_pool=rep_source_pool, cfg=cfg, report_type="custom" if is_custom_rep else "composite", filter_summary=active_filters_desc if is_custom_rep else ""):
+                        st.success("✅ تم الإرسال لتلغرام")
                     else:
-                        st.error("❌ تعذر إرسال التقرير إلى تلغرام؛ تحقق من الإعدادات")
+                        st.error("❌ تحقق من إعدادات تلغرام")
 
         gen_rep = st.session_state.get("generated_report_obj")
         if isinstance(gen_rep, dict):
-            render_html(
-                f'<div style="background:rgba(11,36,44,0.92);border:1px solid rgba(20,184,166,0.45);border-radius:12px;padding:12px 15px;margin:10px 0;" dir="rtl">'
-                f'<div style="font-size:1rem;font-weight:900;color:#f3e5ab;margin-bottom:4px;">{html.escape(gen_rep["title"])}</div>'
-                f'<div style="font-size:0.88rem;color:#f1f5f9;line-height:1.75;"><strong>📌 الخلاصة التركيبية:</strong><br/>{html.escape(gen_rep["synthesis"])}</div></div>'
-            )
-            col_dl_pdf, col_dl_docx = st.columns(2)
-            with col_dl_pdf:
+            render_html(f'<div style="background:#0c212b;border-right:3px solid #d4af37;border-radius:8px;padding:10px 12px;margin:8px 0;font-size:0.84rem;" dir="rtl"><strong style="color:#f3e5ab;">{html.escape(gen_rep["title"])}</strong><br/>{html.escape(gen_rep["synthesis"])}</div>')
+            c_pdf, c_doc = st.columns(2, gap="small")
+            with c_pdf:
                 if "_cached_pdf_tuple" not in st.session_state:
-                    if st.button("⚙️ تجهيز ملف PDF للتحميل", key="btn_prep_pdf", use_container_width=True):
-                        with st.spinner("جاري توليد ملف PDF..."):
-                            st.session_state["_cached_pdf_tuple"] = generate_report_pdf_bytes(gen_rep)
-                            st.rerun()
+                    if st.button("⚙️ تجهيز PDF", key="btn_prep_pdf", use_container_width=True):
+                        st.session_state["_cached_pdf_tuple"] = generate_report_pdf_bytes(gen_rep)
+                        st.rerun()
                 else:
-                    pdf_bytes, pdf_mime, pdf_fname = st.session_state["_cached_pdf_tuple"]
-                    st.download_button("📄 تحميل التقرير (PDF)", data=pdf_bytes, file_name=pdf_fname, mime=pdf_mime, key="dl_daily_report_pdf", use_container_width=True)
-            with col_dl_docx:
+                    pb, pm, pf = st.session_state["_cached_pdf_tuple"]
+                    st.download_button("📄 تحميل PDF", data=pb, file_name=pf, mime=pm, key="dl_daily_report_pdf", use_container_width=True)
+            with c_doc:
                 if "_cached_docx_bytes" not in st.session_state:
-                    if st.button("⚙️ تجهيز ملف Word (.docx) للتحميل", key="btn_prep_docx", use_container_width=True):
-                        with st.spinner("جاري توليد ملف Word..."):
-                            st.session_state["_cached_docx_bytes"] = generate_report_docx_bytes(gen_rep)
-                            st.rerun()
+                    if st.button("⚙️ تجهيز Word", key="btn_prep_docx", use_container_width=True):
+                        st.session_state["_cached_docx_bytes"] = generate_report_docx_bytes(gen_rep)
+                        st.rerun()
                 else:
-                    st.download_button(
-                        "📝 تحميل التقرير (Word .docx)",
-                        data=st.session_state["_cached_docx_bytes"],
-                        file_name=f"marsad_report_{gen_rep['date_str']}.docx",
-                        mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                        key="dl_daily_report_docx",
-                        use_container_width=True,
-                    )
+                    st.download_button("📝 تحميل Word", data=st.session_state["_cached_docx_bytes"], file_name=f"marsad_report_{gen_rep['date_str']}.docx", mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document", key="dl_daily_report_docx", use_container_width=True)
 
-    total_matching = len(displayed_articles)
-    page_limit = int(st.session_state.get("feed_page_limit", 15))
-    paginated_articles = displayed_articles[:page_limit]
+total_matching = len(displayed_articles)
+page_limit = int(st.session_state.get("feed_page_limit", 15))
+paginated_articles = displayed_articles[:page_limit]
 
-    render_html(
-        f'<div class="active-feed-banner" dir="rtl">'
-        f'<div style="font-size:1.02rem;font-weight:900;color:#f8fafc;">📌 القسم المعروض: <span style="color:#f3e5ab;">{html.escape(active_feed_title)}</span></div>'
-        f'<div style="font-size:0.84rem;font-weight:800;color:#6ee7b7;background:rgba(16,185,129,0.16);border:1px solid rgba(52,211,153,0.4);padding:4px 14px;border-radius:999px;">إجمالي النتائج: {total_matching} (المعروض: {len(paginated_articles)})</div></div>'
-    )
+render_html(
+    f'<div class="active-feed-banner" dir="rtl">'
+    f'<div style="font-size:0.96rem;font-weight:800;color:#f8fafc;">📌 القسم: <span style="color:#f3e5ab;">{html.escape(active_feed_title)}</span></div>'
+    f'<div style="font-size:0.8rem;font-weight:800;color:#6ee7b7;background:rgba(16,185,129,0.14);border:1px solid rgba(52,211,153,0.35);padding:3px 12px;border-radius:999px;">النتائج: {total_matching} (المعروض: {len(paginated_articles)})</div></div>'
+)
 
-    render_article_cards(paginated_articles, empty_msg="لا توجد منشورات تطابق معايير الفلترة الحالية.")
+render_article_cards(paginated_articles, empty_msg="لا توجد منشورات تطابق معايير الفلترة الحالية.")
 
-    if total_matching > page_limit:
-        if st.button(f"⬇️ عرض المزيد من الأخبار ({total_matching - page_limit} خبر إضافي)", key="btn_load_more_articles", use_container_width=True):
-            st.session_state["feed_page_limit"] = page_limit + 20
-            st.rerun()
+if total_matching > page_limit:
+    if st.button(f"⬇️ عرض المزيد ({total_matching - page_limit} خبر إضافي)", key="btn_load_more_articles", use_container_width=True):
+        st.session_state["feed_page_limit"] = page_limit + 20
+        st.rerun()
 
-# ---------------------------------------------------------------------
-# 5. فحص الرصد الدوري غير المتزامن
-# ---------------------------------------------------------------------
 if os.environ.get("ENABLE_IN_APP_BG_MONITOR", "0") == "1" and cfg.get("auto_monitor", True):
     interval_sec = INTERVAL_MAP.get(cfg.get("monitor_interval", "كل ساعة"), 3600)
     last_run_ts = float(monitor_state.get("last_auto_run", 0))
