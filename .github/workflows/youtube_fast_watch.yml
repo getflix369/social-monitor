@@ -1,0 +1,47 @@
+name: YouTube Fast Channel Watcher — 5-Min RSS + WebSub Renew (رصد يوتيوب السريع)
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+jobs:
+  youtube-watch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Restore YouTube Watcher State & DB Cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            youtube_channels.json
+            youtube_seen_videos.json
+            custom_targets.json
+            morocco_justice_hub.db
+            articles_archive.json
+            telegram_sent_ledger.json
+          key: marsad-yt-watch-${{ github.run_id }}
+          restore-keys: |
+            marsad-yt-watch-
+            marsad-state-
+
+      - name: Install ultra-lightweight dependencies
+        run: |
+          pip install "requests>=2.32.0" "defusedxml>=0.7.1" "tzdata>=2024.1"
+
+      - name: Run 5-Minute YouTube RSS Watcher
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          YOUTUBE_TRACKED_CHANNELS: ${{ secrets.YOUTUBE_TRACKED_CHANNELS }}
+          YOUTUBE_WEBSUB_CALLBACK_URL: ${{ secrets.YOUTUBE_WEBSUB_CALLBACK_URL }}
+          YOUTUBE_WEBSUB_SECRET: ${{ secrets.YOUTUBE_WEBSUB_SECRET }}
+        run: python workers/youtube_watcher.py
