@@ -12,6 +12,9 @@ on:
         default: false
         type: boolean
 
+permissions:
+  contents: write
+
 jobs:
   youtube-watch:
     runs-on: ubuntu-latest
@@ -40,9 +43,13 @@ jobs:
             marsad-yt-watch-
             marsad-state-
 
-      - name: Install ultra-lightweight dependencies
+      - name: Install Arabic fonts for PDF export
         run: |
-          pip install "requests>=2.31.0" "defusedxml>=0.7.1" "youtube-transcript-api>=0.6.2" "tzdata>=2024.1"
+          sudo apt-get update -qq && sudo apt-get install -y -qq fonts-noto-core || true
+
+      - name: Install dependencies (RSS + Transcript + PDF/Word export)
+        run: |
+          pip install "requests>=2.31.0" "defusedxml>=0.7.1" "youtube-transcript-api>=0.6.2" "tzdata>=2024.1" "python-docx>=1.1.0" "weasyprint>=61.0"
 
       - name: Run 5-Minute YouTube RSS Watcher & 22:00 Daily Digest
         env:
@@ -54,3 +61,6 @@ jobs:
           YOUTUBE_WEBSUB_SECRET: ${{ secrets.YOUTUBE_WEBSUB_SECRET }}
           FORCE_DAILY_YT_REPORT: ${{ inputs.force_daily_report || 'false' }}
         run: python workers/youtube_watcher.py
+
+      - name: Sync Updated Archive to Isolated data-sync Branch
+        run: python scripts/push_data_sync.py
