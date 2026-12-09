@@ -490,6 +490,13 @@ def collect_configured_youtube_channels() -> List[Dict[str, str]]:
             targets.append({"url": u, "keyword": str(t.get("keyword") or "").strip()})
 
     env_list = os.environ.get("YOUTUBE_TRACKED_CHANNELS", "").strip()
+    if not env_list:
+        try:
+            import streamlit as _st
+            if hasattr(_st, "secrets") and "YOUTUBE_TRACKED_CHANNELS" in _st.secrets:
+                env_list = str(_st.secrets["YOUTUBE_TRACKED_CHANNELS"] or "").strip()
+        except Exception:
+            pass
     if env_list:
         for entry in re.split(r"[\n,;]+", env_list):
             ref = entry.strip()
@@ -734,7 +741,10 @@ def run_fast_youtube_rss_cycle(
     if send_alerts and new_videos:
         token = str(cfg.get("telegram_bot_token") or "").strip()
         chat_id = str(cfg.get("telegram_chat_id") or "").strip()
+        alert_cutoff = now - max(seed_window_minutes, 120) * 60 if seed_window_minutes <= 120 else now - 120 * 60
         for v in new_videos:
+            if float(v.get("pub_timestamp", now)) < alert_cutoff:
+                continue
             if send_telegram_youtube_alert(v, token, chat_id):
                 alerted += 1
 
