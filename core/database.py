@@ -345,8 +345,13 @@ def restore_db_from_json_if_needed(db_path: Optional[str] = None) -> None:
                 with open(ARCHIVE_JSON_FILE, "r", encoding="utf-8") as f:
                     data = json.load(f)
                 if isinstance(data, list) and data:
-                    placeholders = ", ".join(["?"] * len(INSERT_COLUMN_NAMES))
-                    cols_csv = ", ".join(INSERT_COLUMN_NAMES)
+                    explicit_cols = (
+                        "url", "title", "platform", "source_name", "category", "summary", "raw_snippet",
+                        "sentiment", "relevance_score", "pub_date", "pub_timestamp", "created_at",
+                        "is_custom_target", "image_url", "telegram_sent", "geo_region", "geo_city", "geo_country",
+                    )
+                    placeholders = ", ".join(["?"] * len(explicit_cols))
+                    cols_csv = ", ".join(explicit_cols)
                     for item in data:
                         if not isinstance(item, dict) or not item.get("url"):
                             continue
