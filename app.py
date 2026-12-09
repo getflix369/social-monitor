@@ -290,9 +290,17 @@ with st.sidebar:
     render_html('<div class="sidebar-group-label">📺 قنوات يوتيوب والرصد المخصص</div>')
     if st.button("🔴 فحص فوري لقنوات يوتيوب (RSS)", key="btn_fast_yt_rss_now", use_container_width=True):
         with st.spinner("جاري فحص خلاصات RSS الرسمية..."):
-            yt_stats = run_fast_youtube_rss_cycle(send_alerts=is_admin)
+            yt_stats = run_fast_youtube_rss_cycle(
+                seed_window_minutes=7 * 24 * 60,
+                send_alerts=is_admin,
+            )
         _bump_ui_cache()
-        st.success(f"✅ {yt_stats['channels_checked']} قناة | جديد: {yt_stats['new_videos']} | حُفظ: {yt_stats['saved_db']}")
+        st.session_state["_yt_rss_notice"] = (
+            f"✅ فحص {yt_stats['channels_checked']} قناة يوتيوب | جديد: {yt_stats['new_videos']} | حُفظ: {yt_stats['saved_db']}"
+        )
+        st.rerun()
+    if st.session_state.get("_yt_rss_notice"):
+        st.success(st.session_state.pop("_yt_rss_notice"))
 
     with st.expander(f"🎯 إدارة القنوات المخصصة ({len(custom_targets)})", expanded=(selected_mode_key == "target")):
         if not is_admin:
@@ -455,14 +463,14 @@ nav_cols = st.columns(len(QUICK_NAV_CARDS), gap="small")
 for idx_nc, (nc_key, nc_label) in enumerate(QUICK_NAV_CARDS):
     with nav_cols[idx_nc]:
         is_active_nc = st.session_state["selected_nav_mode"] == nc_key
-        if st.button(
+        st.button(
             nc_label,
             key=f"quick_nav_card_{nc_key}",
             type="primary" if is_active_nc else "secondary",
             use_container_width=True,
-        ):
-            _switch_active_view(nc_key)
-            st.rerun()
+            on_click=_switch_active_view,
+            args=(nc_key,),
+        )
 
 # ---------------------------------------------------------------------
 # 4. منطقة العرض الرئيسية (عرض كامل 100% بعد تفعيل st.sidebar الأصلي)
@@ -521,6 +529,8 @@ def execute_interactive_scan(mode_key: str) -> None:
     elif mode_key == "x":
         collected = scrape_x_platform(kw, s_period, update_ui_progress)
     elif mode_key == "yt":
+        update_ui_progress(0.15, "فحص خلاصات RSS الرسمية لقنوات يوتيوب المتتبعة...")
+        run_fast_youtube_rss_cycle(seed_window_minutes=7 * 24 * 60, send_alerts=False, enrich_with_ai=True)
         collected = scrape_youtube_platform(kw, s_period, update_ui_progress)
     elif mode_key == "other":
         collected = scrape_other_platforms(kw, s_period, update_ui_progress)
