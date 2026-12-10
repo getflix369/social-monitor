@@ -148,7 +148,11 @@ def upgrade_incomplete_existing_articles(cfg: dict, max_upgrades: int = 12):
 
 
 def quick_process_and_save(
-    items: list, cfg: dict, is_target_run: bool = False, open_web_keyword: bool = False
+    items: list,
+    cfg: dict,
+    is_target_run: bool = False,
+    open_web_keyword: bool = False,
+    max_duration_sec: int = 25,
 ) -> int:
   if not items:
     upgrade_incomplete_existing_articles(cfg, max_upgrades=6)
@@ -235,6 +239,7 @@ def quick_process_and_save(
   post_enrich_seen_keys = set()
   ai_calls = 0
   enrichment_calls = 0
+  process_started_at = time.time()
 
   for it in candidates:
     if is_stop_requested():
@@ -243,8 +248,9 @@ def quick_process_and_save(
     plat = it.get("platform", "الصحف")
     src = clean_display_text(it.get("source_name") or plat)
 
+    within_budget = (time.time() - process_started_at) < max_duration_sec
     is_foreign_it = not _is_predominantly_arabic(it.get("title", "")) or (plat == "صحافة دولية")
-    if enrichment_calls < 18 or (is_foreign_it and len(clean_display_text(it.get("raw_snippet") or "")) < 140 and enrichment_calls < 35):
+    if within_budget and (enrichment_calls < 8 or (is_foreign_it and len(clean_display_text(it.get("raw_snippet") or "")) < 140 and enrichment_calls < 12)):
       enrichment_calls += 1
       enrich_item_content_and_image(it)
 
@@ -270,7 +276,7 @@ def quick_process_and_save(
           "category": "رصد حر بالويب",
           "relevance_score": 95,
       }
-    elif ai_calls < 20 and api_key:
+    elif within_budget and (time.time() - process_started_at) < max_duration_sec and ai_calls < 8 and api_key:
       ai_res = analyze_with_gemini(it, api_key)
       ai_calls += 1
     else:
