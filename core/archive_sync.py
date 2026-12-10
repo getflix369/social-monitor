@@ -133,6 +133,42 @@ def fetch_remote_archive_bytes(repo_slug: str, branch: str = SYNC_BRANCH, token:
     return _fetch_remote_file_bytes(repo_slug, ARCHIVE_JSON_FILE, branch=branch, token=token)
 
 
+def _ensure_sync_branch_exists(repo_slug: str, token: str, branch: str = SYNC_BRANCH) -> bool:
+    """Ensure `data-sync` branch exists on GitHub; create it from default branch if missing."""
+    headers = {
+        "User-Agent": "AlMarsadArchiveSync/1.0",
+        "Accept": "application/vnd.github+json",
+        "Authorization": f"Bearer {token}",
+    }
+    try:
+        ref_r = requests.get(
+            f"https://api.github.com/repos/{repo_slug}/git/ref/heads/{branch}",
+            headers=headers,
+            timeout=8,
+        )
+        if ref_r.status_code == 200:
+            return True
+        for base_branch in ("main", "master"):
+            base_r = requests.get(
+                f"https://api.github.com/repos/{repo_slug}/git/ref/heads/{base_branch}",
+                headers=headers,
+                timeout=8,
+            )
+            if base_r.status_code == 200:
+                base_sha = base_r.json().get("object", {}).get("sha")
+                if base_sha:
+                    create_r = requests.post(
+                        f"https://api.github.com/repos/{repo_slug}/git/refs",
+                        headers=headers,
+                        json={"ref": f"refs/heads/{branch}", "sha": base_sha},
+                        timeout=8,
+                    )
+                    return create_r.status_code in (200, 201, 422)
+    except Exception as exc:
+        logger.debug("Could not ensure sync branch %s: %s", branch, exc)
+    return False
+
+
 def _push_file_to_github_branch(
     repo_slug: str,
     filename: str,
@@ -145,6 +181,7 @@ def _push_file_to_github_branch(
     if not repo_slug or not token or not content_bytes:
         return False
 
+    _ensure_sync_branch_exists(repo_slug, token=token, branch=branch)
     api_url = f"https://api.github.com/repos/{repo_slug}/contents/{filename}"
     headers = {
         "User-Agent": "AlMarsadArchiveSync/1.0",
