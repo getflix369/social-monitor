@@ -1,17 +1,19 @@
-"""Automatic cloud archive synchronization between GitHub Actions (`data-sync` branch)
-and Streamlit Cloud, preserving all manually monitored local articles via INSERT OR IGNORE.
+"""Automatic bidirectional cloud archive & custom-targets synchronization between GitHub (`data-sync` branch)
+and Streamlit Cloud, preserving all manually monitored local articles & custom channels across reboots.
 """
 
 from __future__ import annotations
 
+import base64
+import json
 import os
 import re
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 import requests
 
-from config.constants import ARCHIVE_JSON_FILE, INSERT_COLUMN_NAMES
+from config.constants import ARCHIVE_JSON_FILE, CUSTOM_TARGETS_FILE
 from core.database import (
     _ensure_schema_on_conn,
     _open_sqlite_conn,
@@ -68,8 +70,13 @@ def detect_github_repo(repo_root: Optional[str] = None) -> str:
     return ""
 
 
-def fetch_remote_archive_bytes(repo_slug: str, branch: str = SYNC_BRANCH, token: str = "") -> Optional[bytes]:
-    """Fetch `articles_archive.json` from the `data-sync` branch (supports public & private repos)."""
+def _fetch_remote_file_bytes(
+    repo_slug: str,
+    filename: str,
+    branch: str = SYNC_BRANCH,
+    token: str = "",
+) -> Optional[bytes]:
+    """Fetch a JSON file from the `data-sync` branch (supports public & private repos)."""
     if not repo_slug or "/" not in repo_slug:
         return None
 
@@ -79,18 +86,144 @@ def fetch_remote_archive_bytes(repo_slug: str, branch: str = SYNC_BRANCH, token:
     }
     if token:
         headers["Authorization"] = f"Bearer {token}"
-        url = f"https://api.github.com/repos/{repo_slug}/contents/{ARCHIVE_JSON_FILE}?ref={branch}"
+        url = f"https://api.github.com/repos/{repo_slug}/contents/{filename}?ref={branch}"
     else:
-        url = f"https://raw.githubusercontent.com/{repo_slug}/{branch}/{ARCHIVE_JSON_FILE}"
+        url = f"https://raw.githubusercontent.com/{repo_slug}/{branch}/{filename}"
 
     try:
         resp = requests.get(url, headers=headers, timeout=8)
         if resp.status_code == 200 and resp.content:
             return resp.content
-        logger.debug("Remote archive sync HTTP %s from %s", resp.status_code, url)
+        logger.debug("Remote %s sync HTTP %s from %s", filename, resp.status_code, url)
     except Exception as exc:
-        logger.debug("Remote archive sync fetch error: %s", exc)
+        logger.debug("Remote %s sync fetch error: %s", filename, exc)
     return None
+
+
+def fetch_remote_archive_bytes(repo_slug: str, branch: str = SYNC_BRANCH, token: str = "") -> Optional[bytes]:
+    return _fetch_remote_file_bytes(repo_slug, ARCHIVE_JSON_FILE, branch=branch, token=token)
+
+
+def _push_file_to_github_branch(
+    repo_slug: str,
+    filename: str,
+    content_bytes: bytes,
+    token: str,
+    branch: str = SYNC_BRANCH,
+    commit_msg: str = "chore(sync): persist platform state",
+) -> bool:
+    """Create or update a file on the `data-sync` branch using GitHub Contents API."""
+    if not repo_slug or not token or not content_bytes:
+        return False
+
+    api_url = f"https://api.github.com/repos/{repo_slug}/contents/{filename}"
+    headers = {
+        "User-Agent": "AlMarsadArchiveSync/1.0",
+        "Accept": "application/vnd.github+json",
+        "Authorization": f"Bearer {token}",
+    }
+
+    sha = None
+    try:
+        get_r = requests.get(f"{api_url}?ref={branch}", headers=headers, timeout=8)
+        if get_r.status_code == 200:
+            sha = get_r.json().get("sha")
+    except Exception:
+        pass
+
+    payload: Dict[str, Any] = {
+        "message": commit_msg,
+        "content": base64.b64encode(content_bytes).decode("ascii"),
+        "branch": branch,
+    }
+    if sha:
+        payload["sha"] = sha
+
+    try:
+        put_r = requests.put(api_url, headers=headers, json=payload, timeout=12)
+        if put_r.status_code in (200, 201):
+            return True
+        logger.debug("GitHub push %s HTTP %s: %s", filename, put_r.status_code, put_r.text[:200])
+    except Exception as exc:
+        logger.debug("GitHub push %s error: %s", filename, exc)
+    return False
+
+
+def push_custom_targets_to_data_branch(targets: List[Dict[str, str]]) -> bool:
+    """Persist custom targets to `data-sync` branch so Streamlit Cloud reboots never lose them."""
+    repo_slug = detect_github_repo()
+    token = _get_config_val("GITHUB_SYNC_TOKEN")
+    if not repo_slug or not token:
+        return False
+    raw = json.dumps(targets, ensure_ascii=False, indent=2).encode("utf-8")
+    return _push_file_to_github_branch(
+        repo_slug,
+        CUSTOM_TARGETS_FILE,
+        raw,
+        token=token,
+        commit_msg="chore(sync): persist custom targets from UI",
+    )
+
+
+def push_archive_snapshot_to_data_branch() -> bool:
+    """Persist local `articles_archive.json` to `data-sync` branch (requires GITHUB_SYNC_TOKEN)."""
+    repo_slug = detect_github_repo()
+    token = _get_config_val("GITHUB_SYNC_TOKEN")
+    if not repo_slug or not token or not os.path.exists(ARCHIVE_JSON_FILE):
+        return False
+    try:
+        with open(ARCHIVE_JSON_FILE, "rb") as f:
+            raw = f.read()
+        if len(raw) > 9 * 1024 * 1024:
+            return False
+        return _push_file_to_github_branch(
+            repo_slug,
+            ARCHIVE_JSON_FILE,
+            raw,
+            token=token,
+            commit_msg="chore(sync): persist monitored archive from UI",
+        )
+    except Exception as exc:
+        logger.debug("Archive snapshot push skipped: %s", exc)
+        return False
+
+
+def _merge_remote_custom_targets(repo_slug: str, token: str) -> int:
+    """Pull `custom_targets.json` from `data-sync` and merge into local file without duplicates."""
+    raw = _fetch_remote_file_bytes(repo_slug, CUSTOM_TARGETS_FILE, branch=SYNC_BRANCH, token=token)
+    if not raw:
+        return 0
+    try:
+        remote_list = json.loads(raw.decode("utf-8"))
+        if not isinstance(remote_list, list):
+            return 0
+    except Exception:
+        return 0
+
+    local_list: List[Dict[str, str]] = []
+    if os.path.exists(CUSTOM_TARGETS_FILE):
+        try:
+            with open(CUSTOM_TARGETS_FILE, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, list):
+                local_list = loaded
+        except Exception:
+            local_list = []
+
+    merged: Dict[str, Dict[str, str]] = {}
+    for item in local_list + remote_list:
+        if isinstance(item, dict):
+            u = str(item.get("url", "")).strip()
+            if u and u not in merged:
+                merged[u] = {"url": u, "keyword": str(item.get("keyword", "")).strip()}
+
+    added = max(0, len(merged) - len(local_list))
+    if added > 0 or not os.path.exists(CUSTOM_TARGETS_FILE):
+        tmp = f"{CUSTOM_TARGETS_FILE}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(list(merged.values()), f, ensure_ascii=False, indent=2)
+        os.replace(tmp, CUSTOM_TARGETS_FILE)
+    return added
 
 
 def merge_records_into_db(records: list[dict], db_path: Optional[str] = None) -> int:
@@ -154,7 +287,7 @@ def sync_from_github_data_branch(
     force: bool = False,
     db_path: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Pull & merge latest GitHub Actions archive into local SQLite (throttled every 120s)."""
+    """Pull & merge latest GitHub Actions archive + custom targets into local SQLite (throttled every 120s)."""
     rt = get_shared_runtime()
     now = time.time()
     last_ts = float(rt.get("_last_remote_sync_ts", 0.0))
@@ -169,6 +302,9 @@ def sync_from_github_data_branch(
     rt["_last_remote_sync_ts"] = now
     rt["_last_sync_repo"] = repo_slug
     token = _get_config_val("GITHUB_SYNC_TOKEN")
+
+    if db_path is None:
+        _merge_remote_custom_targets(repo_slug, token=token)
 
     raw_bytes = fetch_remote_archive_bytes(repo_slug, branch=SYNC_BRANCH, token=token)
     if not raw_bytes:
