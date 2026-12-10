@@ -829,6 +829,12 @@ render_html(
     f'<div style="font-size:0.8rem;font-weight:800;color:#6ee7b7;background:rgba(16,185,129,0.14);border:1px solid rgba(52,211,153,0.35);padding:3px 12px;border-radius:999px;">النتائج: {total_matching} (المعروض: {len(paginated_articles)})</div></div>'
 )
 
+if selected_mode_key == "target" and rt_state.get("last_custom_scan_diag"):
+    with st.expander("🔍 تشخيص فحص القنوات المخصصة (نتيجة كل قناة)", expanded=True):
+        for d_row in rt_state["last_custom_scan_diag"]:
+            cid_txt = f" | `UC`: `{d_row['cid']}`" if d_row.get("cid") else ""
+            st.markdown(f"- `{d_row['target']}`{cid_txt} — {d_row['status']}")
+
 render_article_cards(paginated_articles, empty_msg="لا توجد منشورات تطابق معايير الفلترة الحالية.")
 
 if total_matching > page_limit:
