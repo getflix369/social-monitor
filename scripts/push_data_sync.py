@@ -45,6 +45,22 @@ def _merge_json_lists_by_url(local_path: str, remote_path: str, max_items: int =
         json.dump(items[:max_items], f, ensure_ascii=False, indent=2)
 
 
+def _resolve_authenticated_remote(repo_root: str) -> tuple[str, str]:
+    """Return (remote_url, extra_header) carrying GitHub Actions credentials into temp workdir."""
+    remote_url = _run(["git", "remote", "get-url", "origin"], cwd=repo_root, check=False).stdout.strip()
+    extra_hdr = _run(
+        ["git", "config", "--get", "http.https://github.com/.extraheader"],
+        cwd=repo_root,
+        check=False,
+    ).stdout.strip()
+
+    gh_token = os.environ.get("GITHUB_TOKEN", "").strip()
+    gh_repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+    if gh_token and gh_repo:
+        return f"https://x-access-token:{gh_token}@github.com/{gh_repo}.git", ""
+    return remote_url, extra_hdr
+
+
 def main() -> int:
     repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     existing_files = [f for f in FILES_TO_SYNC if os.path.exists(os.path.join(repo_root, f))]
@@ -52,14 +68,16 @@ def main() -> int:
         print("[DataSync] No archive files present yet; skipping push.")
         return 0
 
-    remote_url = _run(["git", "remote", "get-url", "origin"], cwd=repo_root).stdout.strip()
+    remote_url, extra_hdr = _resolve_authenticated_remote(repo_root)
     if not remote_url:
         print("[DataSync] No git remote configured; skipping.")
         return 0
 
+    auth_args = ["-c", f"http.https://github.com/.extraheader={extra_hdr}"] if extra_hdr else []
+
     with tempfile.TemporaryDirectory() as workdir:
         clone_res = _run(
-            ["git", "clone", "--depth", "1", "--branch", SYNC_BRANCH, remote_url, workdir],
+            ["git", *auth_args, "clone", "--depth", "1", "--branch", SYNC_BRANCH, remote_url, workdir],
             cwd=repo_root,
             check=False,
         )
@@ -86,9 +104,13 @@ def main() -> int:
             return 0
 
         _run(["git", "commit", "-m", "chore(sync): merge archive & custom targets"], cwd=workdir)
-        push_res = _run(["git", "push", "origin", f"HEAD:{SYNC_BRANCH}"], cwd=workdir, check=False)
+        push_res = _run(
+            ["git", *auth_args, "push", "origin", f"HEAD:{SYNC_BRANCH}"],
+            cwd=workdir,
+            check=False,
+        )
         if push_res.returncode != 0:
-            print(f"[DataSync] Push warning: {push_res.stderr.strip()}")
+            print(f"[DataSync] Push error: {push_res.stderr.strip()}")
             return 0
         print(f"[DataSync] Successfully merged & synced {', '.join(existing_files)} to branch '{SYNC_BRANCH}'.")
     return 0
