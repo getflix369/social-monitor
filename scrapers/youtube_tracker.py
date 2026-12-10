@@ -176,6 +176,32 @@ def resolve_youtube_channel_id(channel_ref: str, cache: Optional[Dict[str, dict]
     except Exception as exc:
         logger.warning("InnerTube resolve_url failed for %s: %s", ref, exc)
 
+    # 4) Exact handle match via YouTube search results (checks canonicalBaseUrl == /@handle)
+    m_h = re.search(r"/@([A-Za-z0-9_.-]+)|^@([A-Za-z0-9_.-]+)$", ref)
+    if m_h:
+        h_name = (m_h.group(1) or m_h.group(2) or "").strip()
+        if h_name:
+            try:
+                r_sr = requests.get(
+                    f"https://www.youtube.com/results?search_query=%40{h_name}",
+                    headers=DEFAULT_HEADERS,
+                    cookies=YT_BYPASS_COOKIES,
+                    timeout=8,
+                )
+                if r_sr.status_code == 200 and r_sr.text:
+                    pat_exact = rf'"browseId"\s*:\s*"(UC[A-Za-z0-9_-]{{22}})"[^}}]{{0,200}}"canonicalBaseUrl"\s*:\s*"/@{re.escape(h_name)}"'
+                    m_ex = re.search(pat_exact, r_sr.text, re.IGNORECASE)
+                    if not m_ex:
+                        pat_rev = rf'"canonicalBaseUrl"\s*:\s*"/@{re.escape(h_name)}"[^}}]{{0,200}}"browseId"\s*:\s*"(UC[A-Za-z0-9_-]{{22}})"'
+                        m_ex = re.search(pat_rev, r_sr.text, re.IGNORECASE)
+                    if m_ex:
+                        cid = m_ex.group(1)
+                        if cache is not None:
+                            cache[ref] = {"channel_id": cid, "title": f"@{h_name}", "resolved_at": time.time()}
+                        return cid, f"@{h_name}"
+            except Exception as exc:
+                logger.debug("Exact handle search resolve failed for %s: %s", ref, exc)
+
     return "", ""
 
 
