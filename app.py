@@ -23,7 +23,7 @@ from config.settings import (
     save_credentials,
     save_custom_targets,
 )
-from core.archive_sync import sync_from_github_data_branch
+from core.archive_sync import push_archive_snapshot_to_data_branch, sync_from_github_data_branch
 from core.database import (
     init_db,
     invalidate_articles_cache,
@@ -247,8 +247,12 @@ with st.sidebar:
             if s_res.get("synced"):
                 st.success(f"+{s_res.get('added', 0)} جديد")
                 st.rerun()
+            elif not s_res.get("repo"):
+                st.warning("أضف GITHUB_SYNC_REPO في Secrets")
+            elif s_res.get("error"):
+                st.error(s_res["error"])
             else:
-                st.info("الأرشيف محدث")
+                st.info("الأرشيف محدث (أو المستودع خاص ويحتاج GITHUB_SYNC_TOKEN)")
     with c_stop:
         if st.button("⏹ إيقاف", key="sidebar_stop_scan_btn", type="secondary", use_container_width=True):
             request_stop_scan()
@@ -294,9 +298,12 @@ with st.sidebar:
                 seed_window_minutes=7 * 24 * 60,
                 send_alerts=is_admin,
             )
+        if yt_stats.get("saved_db", 0) > 0:
+            push_archive_snapshot_to_data_branch()
         _bump_ui_cache()
         st.session_state["_yt_rss_notice"] = (
-            f"✅ فحص {yt_stats['channels_checked']} قناة يوتيوب | جديد: {yt_stats['new_videos']} | حُفظ: {yt_stats['saved_db']}"
+            f"✅ فحص {yt_stats['channels_checked']} قناة | جُلب: {yt_stats.get('fetched_total', 0)} فيديو | "
+            f"جديد: {yt_stats['new_videos']} | حُفظ: {yt_stats['saved_db']}"
         )
         st.rerun()
     if st.session_state.get("_yt_rss_notice"):
@@ -553,6 +560,8 @@ def execute_interactive_scan(mode_key: str) -> None:
             st.session_state["last_web_keyword_results"] = translated_kw_list
             st.session_state["last_web_keyword_query"] = (st.session_state.get("global_site_search") or kw or "").strip()
             st.session_state["last_web_keyword_period"] = s_period
+        if added_count > 0:
+            push_archive_snapshot_to_data_branch()
         _bump_ui_cache()
         rt_state["last_done_mode"], rt_state["last_done_count"], rt_state["last_done_ts"] = mode_key, added_count, time.time()
     else:
