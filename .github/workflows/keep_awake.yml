@@ -1,0 +1,29 @@
+name: Keep Streamlit App Awake (منع الخمول)
+
+on:
+  schedule:
+    # يعمل كل 4 ساعات لمنع دخول Streamlit Cloud في وضع السكون
+    - cron: "0 */3 * * *"
+  workflow_dispatch:
+
+jobs:
+  keep-awake:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Playwright & Chromium
+        run: |
+          pip install playwright
+          playwright install chromium
+
+      - name: Visit App & Wake Up if Sleeping
+        env:
+          STREAMLIT_APP_URL: ${{ secrets.STREAMLIT_APP_URL }}
+        run: python scripts/wake_streamlit.py

@@ -43,13 +43,27 @@ jobs:
             marsad-yt-watch-
             marsad-state-
 
-      - name: Install Arabic fonts for PDF export
+      - name: Check if PDF/Word Export Window (22:00 Morocco or Manual Force)
+        id: export_win
+        env:
+          FORCE_DAILY: ${{ inputs.force_daily_report || 'false' }}
+        run: |
+          UTC_HOUR=$(date -u +%H)
+          if [ "$FORCE_DAILY" = "true" ] || [ "$UTC_HOUR" -ge 20 ] && [ "$UTC_HOUR" -le 23 ]; then
+            echo "need_pdf=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "need_pdf=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install ultra-lightweight RSS dependencies
+        run: |
+          pip install "requests>=2.31.0" "defusedxml>=0.7.1" "youtube-transcript-api>=0.6.2" "tzdata>=2024.1"
+
+      - name: Install Arabic fonts & PDF/Word dependencies (22:00 window only)
+        if: steps.export_win.outputs.need_pdf == 'true'
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq fonts-noto-core || true
-
-      - name: Install dependencies (RSS + Transcript + PDF/Word export)
-        run: |
-          pip install "requests>=2.31.0" "defusedxml>=0.7.1" "youtube-transcript-api>=0.6.2" "tzdata>=2024.1" "python-docx>=1.1.0" "weasyprint>=61.0"
+          pip install "python-docx>=1.1.0" "weasyprint>=61.0"
 
       - name: Run 5-Minute YouTube RSS Watcher & 22:00 Daily Digest
         env:
@@ -63,4 +77,6 @@ jobs:
         run: python workers/youtube_watcher.py
 
       - name: Sync Updated Archive to Isolated data-sync Branch
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python scripts/push_data_sync.py

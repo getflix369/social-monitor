@@ -1,0 +1,56 @@
+name: Autonomous Cloud Monitor & 21:00 Daily Report (الرصد المستقل)
+
+on:
+  schedule:
+    # يعمل كل 30 دقيقة + تشغيل عند 20:00 و21:00 UTC لضمان تغطية الساعة 21:00 بتوقيت المغرب صيفاً وشتاءً وفي رمضان
+    - cron: "*/30 * * * *"
+    - cron: "0 20 * * *"
+    - cron: "0 21 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  monitor:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Restore Monitor DB, Archive & Ledger Cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            morocco_justice_hub.db
+            articles_archive.json
+            monitor_state.json
+            telegram_sent_ledger.json
+            custom_targets.json
+          key: marsad-state-${{ github.run_id }}
+          restore-keys: |
+            marsad-state-
+
+      - name: Install lightweight runtime dependencies
+        run: |
+          pip install "requests>=2.32.0,<3.0.0" "beautifulsoup4>=4.12.3,<5.0.0" "lxml>=5.2.0,<6.0.0" "defusedxml>=0.7.1,<1.0.0" "google-genai>=1.0.0,<2.0.0" "duckduckgo-search>=6.2.0,<8.0.0" "cloudscraper>=1.2.71,<2.0.0" "tzdata>=2024.1"
+
+      - name: Run Headless Worker & 21:00 Telegram Press Review
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_ALLOWED_CHAT_IDS: ${{ secrets.TELEGRAM_ALLOWED_CHAT_IDS }}
+          ADMIN_PIN: ${{ secrets.ADMIN_PIN }}
+          DISABLE_EMBEDDED_BOT_LISTENER: "1"
+        run: python workers/monitor_runner.py
+
+      - name: Sync Updated Archive to Isolated data-sync Branch
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python scripts/push_data_sync.py
