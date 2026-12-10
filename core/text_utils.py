@@ -747,6 +747,33 @@ def parse_custom_target_identity(target_url: str) -> dict:
   if not raw_u:
     return {}
 
+  # دعم معرفات قنوات يوتيوب المباشرة (UC...) ومعرفات (@handle) فوراً كقنوات يوتيوب رسمية
+  if re.match(r"^UC[A-Za-z0-9_-]{22}$", raw_u):
+    return {
+        "raw_url": f"https://www.youtube.com/channel/{raw_u}",
+        "domain": "youtube.com",
+        "platform": "يوتيوب",
+        "handle": "",
+        "channel_id": raw_u,
+        "official_name_hint": "",
+        "is_name_target": False,
+        "display_label": raw_u,
+        "target_tag": f"#v4target=yt_{raw_u.lower()}",
+    }
+  if re.match(r"^@[A-Za-z0-9_.-]{2,}$", raw_u):
+    h_clean = raw_u.lstrip("@")
+    return {
+        "raw_url": f"https://www.youtube.com/@{h_clean}",
+        "domain": "youtube.com",
+        "platform": "يوتيوب",
+        "handle": h_clean,
+        "channel_id": "",
+        "official_name_hint": h_clean,
+        "is_name_target": False,
+        "display_label": raw_u,
+        "target_tag": f"#v4target=yt_{h_clean.lower()}",
+    }
+
   # دعم البحث المباشر باسم القناة أو الصفحة أو اسم صاحبها (بدون رابط)
   is_url_like = bool(
       "://" in raw_u
