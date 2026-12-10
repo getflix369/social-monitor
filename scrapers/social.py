@@ -32,7 +32,7 @@ from config.constants import (
     YT_BYPASS_COOKIES,
 )
 from core.logging_config import get_logger
-from core.runtime import is_stop_requested
+from core.runtime import get_shared_runtime, is_stop_requested
 from core.security import validate_public_url
 from core.text_utils import (
     _is_fb_post_owned_by_target,
@@ -1039,7 +1039,9 @@ def _scrape_youtube_custom_channel(
 
   if not cid:
     logger.warning("Strict YouTube custom target skipped (could not resolve UC channel ID): %s", raw_u)
+    t_info["_diag_status"] = "❌ تعذر استخراج معرف القناة (UC...) من الرابط"
     return []
+  t_info["_diag_cid"] = cid
 
   now_ts = time.time()
   all_channel_videos = []
@@ -1110,6 +1112,11 @@ def _scrape_youtube_custom_channel(
       seen_urls.add(entry["url"])
       results.append(entry)
 
+  t_info["_diag_status"] = (
+      f"✅ RSS/InnerTube: إجمالي {len(all_channel_videos)} | ضمن المدة: {len(in_window)} | أُعيد: {len(results)}"
+      if all_channel_videos
+      else "⚠️ لم يُرجع يوتيوب أي فيديو لهذه القناة (تحقق من صحة المعرف أو تقييد السيرفر)"
+  )
   return results
 
 def _scrape_website_custom_target(
@@ -2580,6 +2587,7 @@ def scrape_custom_targets(
   when_tag = p_cfg["gnews"]
   ddg_tl = p_cfg["ddg"]
   max_age = p_cfg["sec"]
+  diag_rows = []
 
   for idx, target in enumerate(valid_targets):
     if is_stop_requested():
@@ -2619,13 +2627,38 @@ def scrape_custom_targets(
       res_t = fut.result(timeout=15)
       if isinstance(res_t, list):
         items.extend(res_t)
+        diag_rows.append({
+            "target": t_url,
+            "platform": platform,
+            "cid": t_info.get("_diag_cid") or t_info.get("channel_id", ""),
+            "count": len(res_t),
+            "status": t_info.get("_diag_status") or f"✅ جُلب {len(res_t)} عنصر",
+        })
     except concurrent.futures.TimeoutError:
       logger.warning("Custom target timed out after 15s: %s", t_url)
+      diag_rows.append({
+          "target": t_url,
+          "platform": platform,
+          "cid": t_info.get("channel_id", ""),
+          "count": 0,
+          "status": "⏱️ انتهت المهلة (15 ثانية)",
+      })
     except Exception as exc:
       logger.warning("Custom target error (%s): %s", t_url, exc)
+      diag_rows.append({
+          "target": t_url,
+          "platform": platform,
+          "cid": t_info.get("channel_id", ""),
+          "count": 0,
+          "status": f"❌ خطأ: {exc}",
+      })
     finally:
       pool.shutdown(wait=False, cancel_futures=True)
 
+  try:
+    get_shared_runtime()["last_custom_scan_diag"] = diag_rows
+  except Exception:
+    pass
   return items
 
 
