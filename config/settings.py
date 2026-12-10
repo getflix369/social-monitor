@@ -135,22 +135,33 @@ def save_credentials(cfg: Dict[str, Any]) -> None:
 
 
 def load_custom_targets() -> List[Dict[str, str]]:
+    targets: List[Dict[str, str]] = []
+    seen_urls: set[str] = set()
     if os.path.exists(CUSTOM_TARGETS_FILE):
         try:
             with open(CUSTOM_TARGETS_FILE, "r", encoding="utf-8") as f:
                 data = json.load(f)
             if isinstance(data, list):
-                return [
-                    {
-                        "url": str(item.get("url", "")).strip(),
-                        "keyword": str(item.get("keyword", "")).strip(),
-                    }
-                    for item in data
-                    if isinstance(item, dict) and str(item.get("url", "")).strip()
-                ]
+                for item in data:
+                    if isinstance(item, dict):
+                        u = str(item.get("url", "")).strip()
+                        if u and u not in seen_urls:
+                            seen_urls.add(u)
+                            targets.append({"url": u, "keyword": str(item.get("keyword", "")).strip()})
         except Exception as exc:
             logger.warning("Failed to load custom targets: %s", exc)
-    return []
+
+    # Also merge any channels defined in Secrets / env (YOUTUBE_TRACKED_CHANNELS) so they persist across reboots
+    yt_secret = _get_secret("YOUTUBE_TRACKED_CHANNELS")
+    if yt_secret:
+        import re as _re
+        for raw_entry in _re.split(r"[\n,;]+", yt_secret):
+            u = raw_entry.strip()
+            if u and u not in seen_urls:
+                seen_urls.add(u)
+                targets.append({"url": u, "keyword": ""})
+
+    return targets
 
 
 def save_custom_targets(targets: List[Dict[str, str]], purge_callback=None) -> None:
@@ -164,6 +175,11 @@ def save_custom_targets(targets: List[Dict[str, str]], purge_callback=None) -> N
             if isinstance(t, dict) and str(t.get("url", "")).strip()
         ]
         _write_json_atomic(CUSTOM_TARGETS_FILE, cleaned)
+        try:
+            from core.archive_sync import push_custom_targets_to_data_branch
+            push_custom_targets_to_data_branch(cleaned)
+        except Exception:
+            pass
         if callable(purge_callback):
             purge_callback()
     except Exception as exc:
