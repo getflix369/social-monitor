@@ -76,27 +76,56 @@ def _fetch_remote_file_bytes(
     branch: str = SYNC_BRANCH,
     token: str = "",
 ) -> Optional[bytes]:
-    """Fetch a JSON file from the `data-sync` branch (supports public & private repos)."""
+    """Fetch a JSON file from the `data-sync` branch (supports >1MB files and private repos)."""
     if not repo_slug or "/" not in repo_slug:
         return None
 
-    headers = {
-        "User-Agent": "AlMarsadArchiveSync/1.0",
-        "Accept": "application/vnd.github.raw+json",
-    }
+    # 1) raw.githubusercontent.com supports files > 1MB (unlike GitHub Contents API which caps at 1MB)
+    raw_url = f"https://raw.githubusercontent.com/{repo_slug}/{branch}/{filename}"
+    raw_headers = {"User-Agent": "AlMarsadArchiveSync/1.0", "Cache-Control": "no-cache"}
     if token:
-        headers["Authorization"] = f"Bearer {token}"
-        url = f"https://api.github.com/repos/{repo_slug}/contents/{filename}?ref={branch}"
-    else:
-        url = f"https://raw.githubusercontent.com/{repo_slug}/{branch}/{filename}"
-
+        raw_headers["Authorization"] = f"token {token}"
     try:
-        resp = requests.get(url, headers=headers, timeout=8)
-        if resp.status_code == 200 and resp.content:
-            return resp.content
-        logger.debug("Remote %s sync HTTP %s from %s", filename, resp.status_code, url)
+        r_raw = requests.get(raw_url, headers=raw_headers, timeout=12)
+        if r_raw.status_code == 200 and r_raw.content:
+            return r_raw.content
+        logger.debug("raw.githubusercontent %s HTTP %s", filename, r_raw.status_code)
     except Exception as exc:
-        logger.debug("Remote %s sync fetch error: %s", filename, exc)
+        logger.debug("raw.githubusercontent %s error: %s", filename, exc)
+
+    # 2) Fallback to GitHub Contents API (and Git Blob API if > 1MB)
+    if token:
+        api_headers = {
+            "User-Agent": "AlMarsadArchiveSync/1.0",
+            "Accept": "application/vnd.github.raw+json",
+            "Authorization": f"Bearer {token}",
+        }
+        api_url = f"https://api.github.com/repos/{repo_slug}/contents/{filename}?ref={branch}"
+        try:
+            resp = requests.get(api_url, headers=api_headers, timeout=10)
+            if resp.status_code == 200 and resp.content:
+                return resp.content
+            # If > 1MB (HTTP 403), look up blob SHA from git tree and download via git/blobs
+            if resp.status_code == 403:
+                tree_r = requests.get(
+                    f"https://api.github.com/repos/{repo_slug}/git/trees/{branch}",
+                    headers=api_headers,
+                    timeout=10,
+                )
+                if tree_r.status_code == 200:
+                    for node in tree_r.json().get("tree", []):
+                        if node.get("path") == filename and node.get("sha"):
+                            blob_r = requests.get(
+                                f"https://api.github.com/repos/{repo_slug}/git/blobs/{node['sha']}",
+                                headers=api_headers,
+                                timeout=15,
+                            )
+                            if blob_r.status_code == 200:
+                                b_json = blob_r.json()
+                                if b_json.get("encoding") == "base64" and b_json.get("content"):
+                                    return base64.b64decode(b_json["content"])
+        except Exception as exc:
+            logger.debug("GitHub API fallback %s error: %s", filename, exc)
     return None
 
 
@@ -125,9 +154,21 @@ def _push_file_to_github_branch(
 
     sha = None
     try:
-        get_r = requests.get(f"{api_url}?ref={branch}", headers=headers, timeout=8)
-        if get_r.status_code == 200:
-            sha = get_r.json().get("sha")
+        # git/trees works even when the file exceeds 1MB (where /contents returns 403)
+        tree_r = requests.get(
+            f"https://api.github.com/repos/{repo_slug}/git/trees/{branch}",
+            headers=headers,
+            timeout=8,
+        )
+        if tree_r.status_code == 200:
+            for node in tree_r.json().get("tree", []):
+                if node.get("path") == filename and node.get("sha"):
+                    sha = node["sha"]
+                    break
+        if not sha:
+            get_r = requests.get(f"{api_url}?ref={branch}", headers=headers, timeout=8)
+            if get_r.status_code == 200:
+                sha = get_r.json().get("sha")
     except Exception:
         pass
 
@@ -308,7 +349,14 @@ def sync_from_github_data_branch(
 
     raw_bytes = fetch_remote_archive_bytes(repo_slug, branch=SYNC_BRANCH, token=token)
     if not raw_bytes:
-        return {"synced": False, "skipped": False, "added": 0, "repo": repo_slug}
+        return {
+            "synced": False,
+            "skipped": False,
+            "added": 0,
+            "repo": repo_slug,
+            "has_token": bool(token),
+            "error": "لم يُعثر على articles_archive.json في فرع data-sync بعد (أو التوكن يفتقر لصلاحية القراءة).",
+        }
 
     ok, err, records = validate_backup_payload(raw_bytes)
     if not ok:
