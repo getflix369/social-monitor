@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import concurrent.futures
 import html
 import json
 import re
@@ -1017,6 +1018,51 @@ def _scrape_youtube_custom_channel(
       }
       _tag_custom_target_item(entry, t_info, badge_lbl)
       return [entry]
+
+  # مسار سريع أولي: إذا توفر معرف UC أو أمكن استخراجه بسرعة، نجلب خلاصة Atom RSS الرسمية فوراً (<0.5 ثانية)
+  if not is_name_target:
+    fast_cid = cid
+    if not fast_cid:
+      try:
+        from scrapers.youtube_tracker import resolve_youtube_channel_id
+        fast_cid, resolved_title = resolve_youtube_channel_id(raw_u)
+        if fast_cid:
+          cid = fast_cid
+          if resolved_title and resolved_title.lower() != "youtube":
+            channel_title = resolved_title
+      except Exception:
+        pass
+    if fast_cid:
+      try:
+        from scrapers.youtube_tracker import fetch_channel_rss_videos
+        rss_vids = fetch_channel_rss_videos(fast_cid, keyword_filter=t_kw)
+        if rss_vids:
+          fast_results = []
+          for rv in rss_vids[:12]:
+            u_rv = clean_social_post_url(rv.get("url", ""))
+            if not u_rv or u_rv in seen_urls:
+              continue
+            seen_urls.add(u_rv)
+            ch_lbl = rv.get("source_name") or channel_title
+            badge = f"🎯 {ch_lbl}"
+            entry = {
+                "title": rv.get("title", ""),
+                "url": u_rv,
+                "raw_snippet": rv.get("raw_snippet", rv.get("title", "")),
+                "summary": rv.get("summary", ""),
+                "source_name": badge,
+                "platform": "يوتيوب",
+                "pub_date": rv.get("pub_date", ""),
+                "pub_timestamp": float(rv.get("pub_timestamp", time.time())),
+                "image_url": rv.get("image_url", ""),
+                "is_custom_target": 1,
+            }
+            _tag_custom_target_item(entry, t_info, badge)
+            fast_results.append(entry)
+          if fast_results:
+            return fast_results
+      except Exception:
+        pass
 
   page_html = ""
   if not is_name_target:
@@ -2864,28 +2910,34 @@ def scrape_custom_targets(
       )
 
     platform = t_info["platform"]
-    if t_info.get("is_name_target") and platform == "شامل":
-      items.extend(
-          _scrape_name_based_custom_target(
-              t_info, t_kw, when_tag, ddg_tl, max_age, seen_urls
-          )
+
+    def _run_one_target():
+      if t_info.get("is_name_target") and platform == "شامل":
+        return _scrape_name_based_custom_target(
+            t_info, t_kw, when_tag, ddg_tl, max_age, seen_urls
+        )
+      if platform == "يوتيوب":
+        return _scrape_youtube_custom_channel(t_info, t_kw, max_age, seen_urls)
+      if platform == "الصحف":
+        return _scrape_website_custom_target(
+            t_info, t_kw, when_tag, max_age, seen_urls
+        )
+      return _scrape_social_custom_target(
+          t_info, t_kw, when_tag, ddg_tl, max_age, seen_urls
       )
-    elif platform == "يوتيوب":
-      items.extend(
-          _scrape_youtube_custom_channel(t_info, t_kw, max_age, seen_urls)
-      )
-    elif platform == "الصحف":
-      items.extend(
-          _scrape_website_custom_target(
-              t_info, t_kw, when_tag, max_age, seen_urls
-          )
-      )
-    else:
-      items.extend(
-          _scrape_social_custom_target(
-              t_info, t_kw, when_tag, ddg_tl, max_age, seen_urls
-          )
-      )
+
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    fut = pool.submit(_run_one_target)
+    try:
+      res_t = fut.result(timeout=15)
+      if isinstance(res_t, list):
+        items.extend(res_t)
+    except concurrent.futures.TimeoutError:
+      logger.warning("Custom target timed out after 15s: %s", t_url)
+    except Exception as exc:
+      logger.warning("Custom target error (%s): %s", t_url, exc)
+    finally:
+      pool.shutdown(wait=False, cancel_futures=True)
 
   return items
 
