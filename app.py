@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 import json
 import os
+import concurrent.futures
 import threading
 import time
 
@@ -506,23 +507,43 @@ def execute_interactive_scan(mode_key: str) -> None:
     collected = []
     is_target_mode = mode_key == "target"
 
+    def _run_step_bounded(step_label: str, fn_no_cb, timeout_sec: int = 25) -> list:
+        """Run a scraper step with a strict timeout so slow sites never hang Streamlit WebSocket."""
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        fut = pool.submit(fn_no_cb)
+        try:
+            res = fut.result(timeout=timeout_sec)
+            return res if isinstance(res, list) else []
+        except concurrent.futures.TimeoutError:
+            logger.warning("Interactive scan step timed out after %ds: %s", timeout_sec, step_label)
+            return []
+        except Exception as exc:
+            logger.warning("Interactive scan step error (%s): %s", step_label, exc)
+            return []
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+
+    incremental_added = 0
     if mode_key == "all":
         steps = [
-            ("الصحف المغربية", lambda cb: scrape_moroccan_press(kw, s_period, cb)),
-            ("الصحافة الدولية", lambda cb: scrape_international_press(kw, s_period, cb)),
-            ("قنوات تلغرام OSINT", lambda cb: scrape_telegram_osint_channels(kw, s_period, cb)),
-            ("بوابة GDELT", lambda cb: scrape_gdelt_live_events(kw, s_period, cb) if cfg.get("enable_gdelt", True) else []),
-            ("يوتيوب", lambda cb: scrape_youtube_platform(kw, s_period, cb)),
-            ("فيسبوك", lambda cb: scrape_facebook_platform(kw, s_period, cb)),
-            ("منصة إكس", lambda cb: scrape_x_platform(kw, s_period, cb)),
-            ("منصات أخرى", lambda cb: scrape_other_platforms(kw, s_period, cb)),
-            ("الروابط المخصصة", lambda cb: scrape_custom_targets(custom_targets, kw, s_period, cb)),
+            ("الصحف المغربية", lambda: scrape_moroccan_press(kw, s_period, None), False),
+            ("الصحافة الدولية", lambda: scrape_international_press(kw, s_period, None), False),
+            ("قنوات تلغرام OSINT", lambda: scrape_telegram_osint_channels(kw, s_period, None), False),
+            ("بوابة GDELT", lambda: scrape_gdelt_live_events(kw, s_period, None) if cfg.get("enable_gdelt", True) else [], False),
+            ("يوتيوب", lambda: scrape_youtube_platform(kw, s_period, None), False),
+            ("فيسبوك", lambda: scrape_facebook_platform(kw, s_period, None), False),
+            ("منصة إكس", lambda: scrape_x_platform(kw, s_period, None), False),
+            ("منصات أخرى", lambda: scrape_other_platforms(kw, s_period, None), False),
+            ("الروابط المخصصة", lambda: scrape_custom_targets(custom_targets, kw, s_period, None), True),
         ]
-        for s_idx, (_, s_fn) in enumerate(steps):
-            if is_stop_requested():
+        scan_started_at = time.time()
+        for s_idx, (s_label, s_fn, s_is_target) in enumerate(steps):
+            if is_stop_requested() or (time.time() - scan_started_at) > 110:
                 break
-            base_p, span_p = s_idx / len(steps), 1.0 / len(steps)
-            collected.extend(s_fn(lambda sub_p, msg, bp=base_p, sp=span_p: update_ui_progress(bp + sub_p * sp, msg)))
+            update_ui_progress(max(0.06, s_idx / len(steps)), f"جاري رصد: {s_label}...")
+            step_items = _run_step_bounded(s_label, s_fn, timeout_sec=25)
+            if step_items:
+                incremental_added += quick_process_and_save(step_items, cfg, is_target_run=s_is_target, open_web_keyword=False)
     elif mode_key == "press":
         collected = scrape_moroccan_press(kw, s_period, update_ui_progress)
     elif mode_key == "intl":
@@ -548,9 +569,13 @@ def execute_interactive_scan(mode_key: str) -> None:
         collected = scrape_open_web_keyword(active_kw_q, s_period, update_ui_progress)
 
     if not is_stop_requested():
-        update_ui_progress(0.94, "تحليل وتلخيص الأخبار عبر Gemini AI...")
+        update_ui_progress(0.94, "تحديث الأرشيف والمزامنة السحابية...")
         is_web_kw = mode_key == "web_keyword"
-        added_count = quick_process_and_save(collected, cfg, is_target_run=is_target_mode, open_web_keyword=is_web_kw)
+        added_count = incremental_added + (
+            quick_process_and_save(collected, cfg, is_target_run=is_target_mode, open_web_keyword=is_web_kw)
+            if collected
+            else 0
+        )
         if is_web_kw:
             translated_kw_list = []
             for _wk_item in collected[:30]:
