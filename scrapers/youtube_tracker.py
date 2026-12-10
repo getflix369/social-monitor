@@ -16,7 +16,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 
-from config.constants import DEFAULT_HEADERS, YT_BYPASS_COOKIES
+from config.constants import DEFAULT_HEADERS, FB_CRAWLER_HEADERS, YT_BYPASS_COOKIES
 from config.settings import load_credentials, load_custom_targets
 from core.database import (
     _ensure_schema_on_conn,
@@ -89,10 +89,13 @@ def extract_channel_id_from_text(text: str) -> str:
         return m.group(1)
 
     for pat in (
+        r'feeds/videos\.xml\?channel_id=(UC[A-Za-z0-9_-]{22})',
+        r'"channelMetadataRenderer"\s*:\s*\{[^{}]*"externalId"\s*:\s*"(UC[A-Za-z0-9_-]{22})"',
         r'"externalId"\s*:\s*"(UC[A-Za-z0-9_-]{22})"',
-        r'"channelId"\s*:\s*"(UC[A-Za-z0-9_-]{22})"',
-        r'itemprop="channelId"\s+content="(UC[A-Za-z0-9_-]{22})"',
+        r'itemprop=["\']channelId["\']\s+content=["\'](UC[A-Za-z0-9_-]{22})["\']',
+        r'content=["\'](UC[A-Za-z0-9_-]{22})["\']\s+itemprop=["\']channelId["\']',
         r'https://www\.youtube\.com/channel/(UC[A-Za-z0-9_-]{22})',
+        r'"channelId"\s*:\s*"(UC[A-Za-z0-9_-]{22})"',
     ):
         m_html = re.search(pat, raw)
         if m_html:
@@ -100,8 +103,20 @@ def extract_channel_id_from_text(text: str) -> str:
     return ""
 
 
+def _clean_yt_channel_page_url(ref: str) -> str:
+    if ref.startswith("@"):
+        return f"https://www.youtube.com/{ref}"
+    if ref.startswith("http://") or ref.startswith("https://"):
+        clean_u = ref.split("?", 1)[0].split("#", 1)[0].rstrip("/")
+        for suffix in ("/videos", "/shorts", "/streams", "/featured", "/playlists", "/community", "/about"):
+            if clean_u.lower().endswith(suffix):
+                clean_u = clean_u[: -len(suffix)]
+        return clean_u
+    return f"https://www.youtube.com/@{ref.lstrip('@')}"
+
+
 def resolve_youtube_channel_id(channel_ref: str, cache: Optional[Dict[str, dict]] = None) -> Tuple[str, str]:
-    """Resolve a YouTube channel URL, @handle, or UC... ID to (channel_id, channel_title)."""
+    """Resolve a YouTube channel URL, @handle, or UC... ID to exact (channel_id, channel_title)."""
     ref = (channel_ref or "").strip()
     if not ref:
         return "", ""
@@ -114,34 +129,52 @@ def resolve_youtube_channel_id(channel_ref: str, cache: Optional[Dict[str, dict]
     if cache and ref in cache and _CHANNEL_ID_RE.match(str(cache[ref].get("channel_id", ""))):
         return cache[ref]["channel_id"], cache[ref].get("title", "")
 
-    if ref.startswith("@"):
-        page_url = f"https://www.youtube.com/{ref}"
-    elif ref.startswith("http://") or ref.startswith("https://"):
-        page_url = ref
-    else:
-        page_url = f"https://www.youtube.com/@{ref.lstrip('@')}"
+    page_url = _clean_yt_channel_page_url(ref)
 
+    # 1) Try FB_CRAWLER_HEADERS first (bypasses GDPR consent on cloud IPs and returns clean SSR meta tags)
+    # 2) Then try standard browser headers + YT_BYPASS_COOKIES
+    for hdrs, ck in ((FB_CRAWLER_HEADERS, None), (DEFAULT_HEADERS, YT_BYPASS_COOKIES)):
+        try:
+            resp = requests.get(page_url, headers=hdrs, cookies=ck, timeout=8)
+            if resp.status_code == 200 and resp.text:
+                cid = extract_channel_id_from_text(resp.text)
+                title_m = re.search(
+                    r'<meta[^>]+property=["\']og:title["\'][^>]+content=["\']([^"\']+)["\']',
+                    resp.text[:40000],
+                    re.IGNORECASE,
+                )
+                ch_title = html.unescape(title_m.group(1)).strip() if title_m else ref
+                ch_title = re.sub(r"\s*-\s*YouTube.*$", "", ch_title, flags=re.IGNORECASE).strip() or ref
+                if cid:
+                    if cache is not None:
+                        cache[ref] = {"channel_id": cid, "title": ch_title, "resolved_at": time.time()}
+                    return cid, ch_title
+        except Exception as exc:
+            logger.debug("YouTube channel resolve attempt failed for %s: %s", ref, exc)
+
+    # 3) Official YouTube InnerTube navigation/resolve_url JSON endpoint (strict exact handle->UC resolution)
     try:
-        resp = requests.get(
-            page_url,
-            headers=DEFAULT_HEADERS,
-            cookies=YT_BYPASS_COOKIES,
-            timeout=10,
+        r_it = requests.post(
+            "https://www.youtube.com/youtubei/v1/navigation/resolve_url?prettyPrint=false",
+            headers={"Content-Type": "application/json", "User-Agent": DEFAULT_HEADERS["User-Agent"]},
+            json={
+                "context": {"client": {"clientName": "WEB", "clientVersion": "2.20241101.00.00", "hl": "ar", "gl": "MA"}},
+                "url": page_url,
+            },
+            timeout=8,
         )
-        if resp.status_code == 200 and resp.text:
-            cid = extract_channel_id_from_text(resp.text)
-            title_m = re.search(r'<meta\s+property="og:title"\s+content="([^"]+)"', resp.text)
-            ch_title = html.unescape(title_m.group(1)).strip() if title_m else ref
+        if r_it.status_code == 200:
+            cid = extract_channel_id_from_text(r_it.text)
+            if not cid:
+                m_b = re.search(r'"browseId"\s*:\s*"(UC[A-Za-z0-9_-]{22})"', r_it.text)
+                if m_b:
+                    cid = m_b.group(1)
             if cid:
                 if cache is not None:
-                    cache[ref] = {
-                        "channel_id": cid,
-                        "title": ch_title,
-                        "resolved_at": time.time(),
-                    }
-                return cid, ch_title
+                    cache[ref] = {"channel_id": cid, "title": ref, "resolved_at": time.time()}
+                return cid, ref
     except Exception as exc:
-        logger.warning("Could not resolve YouTube channel %s: %s", ref, exc)
+        logger.warning("InnerTube resolve_url failed for %s: %s", ref, exc)
 
     return "", ""
 
@@ -818,9 +851,10 @@ def check_and_send_youtube_daily_22h_report(
         except Exception as exc:
             logger.warning("Could not attach PDF/Word to 22:00 YouTube digest: %s", exc)
     if sent_ok:
-        seen_state["last_daily_yt_report_date"] = today_str
-        _save_json_atomic(YT_SEEN_VIDEOS_FILE, seen_state)
-        logger.info("Sent 22:00 Morocco-time YouTube daily report (%d videos).", len(videos_24h))
+        if not force:
+            seen_state["last_daily_yt_report_date"] = today_str
+            _save_json_atomic(YT_SEEN_VIDEOS_FILE, seen_state)
+        logger.info("Sent 22:00 Morocco-time YouTube daily report (%d videos, force=%s).", len(videos_24h), force)
     return sent_ok
 
 

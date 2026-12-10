@@ -980,16 +980,23 @@ def _does_yt_video_belong_to_channel(
 def _scrape_youtube_custom_channel(
     t_info: dict, t_kw: str, max_age_sec: int, seen_urls: set
 ) -> list:
+  """Strictly fetch videos belonging ONLY to the specified YouTube channel (0% foreign videos).
+
+  Uses only channel-owned endpoints:
+    1) Direct YouTube video URL (if user added a single video link)
+    2) Official Atom RSS feed (`feeds/videos.xml?channel_id=UC...`) with exact channelId check
+    3) Channel `/channel/UC.../videos` HTML fallback (via youtube_tracker)
+    4) Official InnerTube Browse API for exact `browseId=UC...`
+  Never falls back to general YouTube/Bing/DuckDuckGo search that mixes unrelated channels.
+  """
   results = []
-  all_channel_videos = []
   raw_u = t_info["raw_url"]
   cid = t_info.get("channel_id", "")
-  handle = t_info.get("handle", "")
   name_hint = t_info.get("official_name_hint", "")
   is_name_target = bool(t_info.get("is_name_target", False))
   channel_title = name_hint or t_info.get("display_label", "YouTube")
 
-  # إذا كان الرابط المضاف رابط فيديو يوتيوب مباشر، نرصده فوراً
+  # 1) إذا كان الرابط رابط فيديو يوتيوب مباشر
   if not is_name_target:
     m_direct_v = re.search(
         r"(?:watch\?v=|youtu\.be/|/shorts/)([A-Za-z0-9_-]{11})", raw_u
@@ -1015,415 +1022,95 @@ def _scrape_youtube_custom_channel(
           "pub_date": pub_str,
           "pub_timestamp": pub_ts,
           "image_url": f"https://i.ytimg.com/vi/{vid_id}/hqdefault.jpg",
+          "is_custom_target": 1,
       }
       _tag_custom_target_item(entry, t_info, badge_lbl)
       return [entry]
 
-  # مسار سريع أولي: إذا توفر معرف UC أو أمكن استخراجه بسرعة، نجلب خلاصة Atom RSS الرسمية فوراً (<0.5 ثانية)
-  if not is_name_target:
-    fast_cid = cid
-    if not fast_cid:
-      try:
-        from scrapers.youtube_tracker import resolve_youtube_channel_id
-        fast_cid, resolved_title = resolve_youtube_channel_id(raw_u)
-        if fast_cid:
-          cid = fast_cid
-          if resolved_title and resolved_title.lower() != "youtube":
-            channel_title = resolved_title
-      except Exception:
-        pass
-    if fast_cid:
-      try:
-        from scrapers.youtube_tracker import fetch_channel_rss_videos
-        rss_vids = fetch_channel_rss_videos(fast_cid, keyword_filter=t_kw)
-        if rss_vids:
-          fast_results = []
-          for rv in rss_vids[:12]:
-            u_rv = clean_social_post_url(rv.get("url", ""))
-            if not u_rv or u_rv in seen_urls:
-              continue
-            seen_urls.add(u_rv)
-            ch_lbl = rv.get("source_name") or channel_title
-            badge = f"🎯 {ch_lbl}"
-            entry = {
-                "title": rv.get("title", ""),
-                "url": u_rv,
-                "raw_snippet": rv.get("raw_snippet", rv.get("title", "")),
-                "summary": rv.get("summary", ""),
-                "source_name": badge,
-                "platform": "يوتيوب",
-                "pub_date": rv.get("pub_date", ""),
-                "pub_timestamp": float(rv.get("pub_timestamp", time.time())),
-                "image_url": rv.get("image_url", ""),
-                "is_custom_target": 1,
-            }
-            _tag_custom_target_item(entry, t_info, badge)
-            fast_results.append(entry)
-          if fast_results:
-            return fast_results
-      except Exception:
-        pass
+  # 2) استخراج معرف القناة الرسمي UC بدقة 100%
+  from scrapers.youtube_tracker import fetch_channel_rss_videos, resolve_youtube_channel_id
 
-  page_html = ""
-  if not is_name_target:
-    parsed_u = urllib.parse.urlparse(raw_u)
-    clean_base_u = urllib.parse.urlunparse(
-        ("https", "www.youtube.com", parsed_u.path.rstrip("/"), "", "", "")
-    )
-    if cid and not handle:
-      videos_tab_url = f"https://www.youtube.com/channel/{cid}/videos"
-    elif handle:
-      h_prefix = (
-          f"@{handle}"
-          if not handle.startswith("@")
-          and "/c/" not in clean_base_u
-          and "/user/" not in clean_base_u
-          else handle
-      )
-      if "/c/" in clean_base_u or "/user/" in clean_base_u:
-        videos_tab_url = f"{clean_base_u}/videos"
-      else:
-        videos_tab_url = f"https://www.youtube.com/{h_prefix}/videos"
-    else:
-      videos_tab_url = (
-          clean_base_u
-          if any(
-              clean_base_u.endswith(x)
-              for x in ["/videos", "/streams", "/shorts"]
-          )
-          else f"{clean_base_u}/videos"
-      )
+  if not cid:
+    cid, resolved_title = resolve_youtube_channel_id(raw_u)
+    if resolved_title and resolved_title.lower() != "youtube":
+      channel_title = resolved_title
+  if not cid and not is_name_target:
+    cid, _ = _resolve_youtube_channel_via_innertube(raw_u)
 
-    # 1) استخراج معرف القناة الدقيق UC عبر ترويسة facebookexternalhit المسموحة دائماً على خوادم السحابة
-    if not cid:
-      try:
-        r_crawler = requests.get(
-            clean_base_u, headers=FB_CRAWLER_HEADERS, timeout=8
-        )
-        if r_crawler.status_code == 200 and r_crawler.text:
-          for c_pat in [
-              r"feeds/videos\.xml\?channel_id=(UC[a-zA-Z0-9_-]{20,})",
-              r"https://www\.youtube\.com/channel/(UC[a-zA-Z0-9_-]{20,})",
-              r'"externalId"\s*:\s*"(UC[a-zA-Z0-9_-]{20,})"',
-          ]:
-            m_cid = re.search(c_pat, r_crawler.text[:45000])
-            if m_cid:
-              cid = m_cid.group(1)
-              break
-          m_og_t = re.search(
-              r'<meta[^>]+property=["\']og:title["\'][^>]+content=["\']([^"\']+)["\']',
-              r_crawler.text[:35000],
-              re.IGNORECASE,
-          )
-          if m_og_t and m_og_t.group(1).strip():
-            c_title = clean_display_text(m_og_t.group(1).strip())
-            c_title = re.sub(
-                r"\s*-\s*YouTube.*$", "", c_title, flags=re.IGNORECASE
-            ).strip()
-            if c_title and c_title.lower() != "youtube":
-              channel_title = c_title
-      except Exception:
-        pass
-
-    if not cid:
-      cid, _ = _resolve_youtube_channel_via_innertube(clean_base_u)
-
-    # 2) جلب صفحة فيديوهات القناة المباشرة
-    for candidate_yt_url in [videos_tab_url, clean_base_u]:
-      try:
-        r = requests.get(
-            candidate_yt_url,
-            headers=DEFAULT_HEADERS,
-            cookies=YT_BYPASS_COOKIES,
-            timeout=10,
-        )
-        if r.status_code == 200 and r.text:
-          page_html = r.text
-          og_t = re.search(
-              r'<meta\s+property=["\']og:title["\']\s+content=["\']([^"\']+)["\']',
-              page_html,
-              re.IGNORECASE,
-          )
-          if og_t and og_t.group(1).strip():
-            cand_name = clean_display_text(og_t.group(1).strip())
-            cand_name = re.sub(
-                r"\s*-\s*YouTube.*$", "", cand_name, flags=re.IGNORECASE
-            ).strip()
-            if cand_name and cand_name.lower() != "youtube":
-              channel_title = cand_name
-
-          if not cid:
-            for pat in [
-                r"feeds/videos\.xml\?channel_id=(UC[a-zA-Z0-9_-]{20,})",
-                r'"channelMetadataRenderer"\s*:\s*\{[^{}]*"externalId"\s*:\s*"(UC[a-zA-Z0-9_-]{20,})"',
-                r'"externalId"\s*:\s*"(UC[a-zA-Z0-9_-]{20,})"',
-                r'<link[^>]+rel=["\']canonical["\'][^>]+href=["\']https://www\.youtube\.com/channel/(UC[a-zA-Z0-9_-]{20,})["\']',
-                r'<meta[^>]+property=["\']og:url["\'][^>]+content=["\']https://www\.youtube\.com/channel/(UC[a-zA-Z0-9_-]{20,})["\']',
-                r'<meta[^>]+itemprop=["\']channelId["\'][^>]+content=["\'](UC[a-zA-Z0-9_-]{20,})["\']',
-            ]:
-              m_c = re.search(pat, page_html)
-              if m_c:
-                cid = m_c.group(1)
-                break
-          if (
-              cid
-              or '"videoRenderer"' in page_html
-              or '"gridVideoRenderer"' in page_html
-          ):
-            break
-      except Exception:
-        pass
-
-  # 3) البحث المباشر داخل يوتيوب باسم القناة أو معرفها لاستخراج معرف UC والفيديوهات الحية غير المؤرشفة
-  live_search_videos = []
-  search_ident = (
-      name_hint
-      or (f"@{handle}" if handle else "")
-      or (channel_title if channel_title.lower() != "youtube" else "")
-  )
-  if search_ident and (not cid or is_name_target or not page_html):
-    for sp_param in ["", "&sp=CAI%253D"]:
-      q_yt_live = f"{search_ident} {t_kw}".strip() if sp_param else search_ident
-      yt_search_u = (
-          "https://www.youtube.com/results?search_query="
-          f"{urllib.parse.quote(q_yt_live)}{sp_param}"
-      )
-      try:
-        rs_yt = requests.get(
-            yt_search_u,
-            headers=DEFAULT_HEADERS,
-            cookies=YT_BYPASS_COOKIES,
-            timeout=10,
-        )
-        if rs_yt.status_code == 200 and rs_yt.text:
-          if not cid:
-            # استخراج معرف القناة من بطاقة القناة الرسمية channelRenderer في نتائج البحث
-            m_ch_card = re.search(
-                r'"channelRenderer"\s*:\s*\{.*?"channelId"\s*:\s*"(UC[a-zA-Z0-9_-]{20,})".*?"title"\s*:\s*\{"simpleText"\s*:\s*"((?:[^"\\]|\\.)*)"',
-                rs_yt.text[:60000],
-            )
-            if m_ch_card:
-              cid = m_ch_card.group(1)
-              det_t = decode_js_escaped_text(m_ch_card.group(2))
-              if det_t:
-                channel_title = det_t
-            else:
-              m_ch_simple = re.search(
-                  r'"channelRenderer"\s*:\s*\{[^{}]*"channelId"\s*:\s*"(UC[a-zA-Z0-9_-]{20,})"',
-                  rs_yt.text[:60000],
-              )
-              if m_ch_simple:
-                cid = m_ch_simple.group(1)
-
-          extracted_from_search = _extract_yt_renderers_from_html(
-              rs_yt.text, channel_title
-          )
-          for v_cand in extracted_from_search:
-            if _does_yt_video_belong_to_channel(
-                v_cand, handle=handle, cid=cid, channel_title=channel_title
-            ):
-              if not cid and v_cand.get("owner_id"):
-                cid = v_cand["owner_id"]
-              if (
-                  v_cand.get("channel_name")
-                  and channel_title.lower() == "youtube"
-              ):
-                channel_title = v_cand["channel_name"]
-              live_search_videos.append(v_cand)
-      except Exception:
-        pass
+  if not cid:
+    logger.warning("Strict YouTube custom target skipped (could not resolve UC channel ID): %s", raw_u)
+    return []
 
   now_ts = time.time()
-  seen_channel_vids = set()
+  all_channel_videos = []
+  seen_vids = set()
 
-  # 4) الجلب الفوري من واجهة YouTube InnerTube Browse API الخاصة بالقناة
-  if cid:
-    innertube_vids, it_title = _browse_youtube_channel_via_innertube(
-        cid, channel_title
-    )
-    if it_title and it_title.lower() != "youtube":
-      channel_title = it_title
-  else:
-    innertube_vids = []
-
-  source_badge = f"🎯 {channel_title}"
-
-  # 5) الجلب من خلاصة XML الرسمية للقناة (تتحدث بالثانية فور رفع أي فيديو جديد دون انتظار أرشفة محركات البحث)
-  if cid:
-    xml_url = f"https://www.youtube.com/feeds/videos.xml?channel_id={cid}"
-    try:
-      rx = requests.get(xml_url, headers=DEFAULT_HEADERS, timeout=10)
-      if rx.status_code == 200:
-        for entry in parse_rss_xml(
-            rx.content,
-            "يوتيوب",
-            default_source=source_badge,
-            max_age_sec=0,
-        ):
-          u_clean_v = clean_social_post_url(entry.get("url", ""))
-          if not is_direct_social_post_url(u_clean_v, "يوتيوب"):
-            continue
-          if not is_strictly_judicial_and_clean(
-              entry["title"],
-              entry["raw_snippet"],
-              u_clean_v,
-              t_kw,
-              is_target=True,
-          ):
-            continue
-          if u_clean_v not in seen_channel_vids:
-            seen_channel_vids.add(u_clean_v)
-            entry["url"] = u_clean_v
-            _tag_custom_target_item(entry, t_info, source_badge)
-            all_channel_videos.append(entry)
-    except Exception:
-      pass
-
-  # 6) دمج الفيديوهات المستخرجة من InnerTube Browse ومن تبويب /videos ومن بحث يوتيوب الحي المفلتر بملكية القناة
-  direct_renderers = list(innertube_vids)
-  if page_html:
-    direct_renderers.extend(
-        _extract_yt_renderers_from_html(page_html, channel_title)
-    )
-  direct_renderers.extend(live_search_videos)
-
-  for v in direct_renderers:
-    v_url = f"https://www.youtube.com/watch?v={v['vid']}"
-    if v_url in seen_channel_vids or not is_direct_social_post_url(
-        v_url, "يوتيوب"
-    ):
+  # 3) الجلب الرسمي من Atom RSS (مع التحقق من yt:channelId == cid + مسار /channel/<cid>/videos الاحتياطي)
+  rss_vids = fetch_channel_rss_videos(cid, keyword_filter=t_kw)
+  for rv in rss_vids:
+    u_rv = clean_social_post_url(rv.get("url", ""))
+    if not u_rv or u_rv in seen_vids or not is_direct_social_post_url(u_rv, "يوتيوب"):
       continue
-    if not is_strictly_judicial_and_clean(
-        v["title"], v["desc"], v_url, t_kw, is_target=True
-    ):
-      continue
-    pub_str, pub_ts = extract_date_from_url_or_text(
-        v_url, v["desc"], v["pub_rel"], fallback_offset_sec=3600
-    )
-    v_badge = (
-        f"🎯 {v['channel_name']}"
-        if v.get("channel_name") and v["channel_name"] != "YouTube"
-        else source_badge
-    )
+    seen_vids.add(u_rv)
+    ch_lbl = rv.get("source_name") or channel_title
+    badge = f"🎯 {ch_lbl}"
     entry = {
-        "title": v["title"],
-        "url": v_url,
-        "raw_snippet": v["desc"],
-        "source_name": v_badge,
+        "title": rv.get("title", ""),
+        "url": u_rv,
+        "raw_snippet": rv.get("raw_snippet", rv.get("title", "")),
+        "summary": rv.get("summary", ""),
+        "source_name": badge,
         "platform": "يوتيوب",
-        "pub_date": pub_str,
-        "pub_timestamp": pub_ts,
-        "image_url": f"https://i.ytimg.com/vi/{v['vid']}/hqdefault.jpg",
+        "pub_date": rv.get("pub_date", ""),
+        "pub_timestamp": float(rv.get("pub_timestamp", now_ts)),
+        "image_url": rv.get("image_url", ""),
+        "is_custom_target": 1,
     }
-    seen_channel_vids.add(v_url)
-    _tag_custom_target_item(entry, t_info, v_badge)
+    _tag_custom_target_item(entry, t_info, badge)
     all_channel_videos.append(entry)
 
-  # 6-ب) إذا حجب يوتيوب صفحة القناة على السحابة ولم يظهر معرف UC بعد، نستخرجه من أول فيديو موثق للقناة عبر oEmbed ثم نسحب خلاصة XML الرسمية الفورية
-  if not cid and (handle or name_hint):
-    yt_ident_probe = f"@{handle.lstrip('@')}" if handle else name_hint
-    for probe_q in [f'site:youtube.com/watch "{yt_ident_probe}"', f'site:youtube.com "{yt_ident_probe}"']:
-      if cid:
-        break
-      for cand_v in _multi_engine_web_search(probe_q, platform="يوتيوب", max_results=8):
-        u_probe = clean_social_post_url(cand_v.get("url", ""))
-        if not is_direct_social_post_url(u_probe, "يوتيوب"):
-          continue
-        is_own, _, real_auth = _verify_youtube_video_owner(
-            u_probe, handle=handle, cid="", channel_title=channel_title
-        )
-        if is_own:
-          if real_auth and real_auth.lower() != "youtube":
-            channel_title = real_auth
-            source_badge = f"🎯 {channel_title}"
-          try:
-            rv_page = requests.get(u_probe, headers=FB_CRAWLER_HEADERS, timeout=6)
-            if rv_page.status_code == 200 and rv_page.text:
-              m_vcid = re.search(
-                  r'(?:itemprop=["\']channelId["\'][^>]+content=["\']|"channelId"\s*:\s*"|"externalChannelId"\s*:\s*")(UC[a-zA-Z0-9_-]{20,})',
-                  rv_page.text[:65000],
-              )
-              if m_vcid:
-                cid = m_vcid.group(1)
-                break
-          except Exception:
-            pass
-    if cid:
-      xml_url_retry = f"https://www.youtube.com/feeds/videos.xml?channel_id={cid}"
-      try:
-        rx2 = requests.get(xml_url_retry, headers=DEFAULT_HEADERS, timeout=10)
-        if rx2.status_code == 200:
-          for entry in parse_rss_xml(
-              rx2.content,
-              "يوتيوب",
-              default_source=source_badge,
-              max_age_sec=0,
-          ):
-            u_clean_v = clean_social_post_url(entry.get("url", ""))
-            if not is_direct_social_post_url(u_clean_v, "يوتيوب"):
-              continue
-            if not is_strictly_judicial_and_clean(
-                entry["title"], entry["raw_snippet"], u_clean_v, t_kw, is_target=True
-            ):
-              continue
-            if u_clean_v not in seen_channel_vids:
-              seen_channel_vids.add(u_clean_v)
-              entry["url"] = u_clean_v
-              _tag_custom_target_item(entry, t_info, source_badge)
-              all_channel_videos.append(entry)
-      except Exception:
-        pass
-
-  # 7) احتياطي أخير عبر محركات البحث مقيد بتحقق oEmbed
-  if not all_channel_videos and (handle or cid or name_hint):
-    yt_ident = name_hint or (f"@{handle.lstrip('@')}" if handle else cid)
-    q_web_yt = f'site:youtube.com "{yt_ident}" {t_kw}'.strip()
-    for item_w in _multi_engine_web_search(
-        q_web_yt,
-        platform="يوتيوب",
-        default_source=source_badge,
-        max_results=10,
-    ):
-      u_w = clean_social_post_url(item_w.get("url", ""))
-      if u_w in seen_channel_vids or not is_direct_social_post_url(
-          u_w, "يوتيوب"
-      ):
+  # 4) احتياطي رسمي وحيد مقيّد بـ browseId == cid فقط (بدون أي بحث عام)
+  if not all_channel_videos:
+    innertube_vids, it_title = _browse_youtube_channel_via_innertube(cid, channel_title)
+    if it_title and it_title.lower() != "youtube":
+      channel_title = it_title
+    for v in innertube_vids:
+      v_url = f"https://www.youtube.com/watch?v={v['vid']}"
+      if v_url in seen_vids or not is_direct_social_post_url(v_url, "يوتيوب"):
         continue
-      is_owner, real_v_title, real_author = _verify_youtube_video_owner(
-          u_w, handle=handle, cid=cid, channel_title=channel_title
+      if t_kw and t_kw.lower() not in f"{v.get('title', '')} {v.get('desc', '')}".lower():
+        continue
+      seen_vids.add(v_url)
+      pub_str, pub_ts = extract_date_from_url_or_text(
+          v_url, v.get("desc", ""), v.get("pub_rel", ""), fallback_offset_sec=3600
       )
-      if not is_owner:
-        continue
-      if real_v_title:
-        item_w["title"] = real_v_title
-      if not is_strictly_judicial_and_clean(
-          item_w["title"], item_w["raw_snippet"], u_w, t_kw, is_target=True
-      ):
-        continue
-      seen_channel_vids.add(u_w)
-      _tag_custom_target_item(
-          item_w, t_info, f"🎯 {real_author or channel_title}"
-      )
-      all_channel_videos.append(item_w)
+      badge = f"🎯 {channel_title}"
+      entry = {
+          "title": v.get("title", ""),
+          "url": v_url,
+          "raw_snippet": v.get("desc", "") or v.get("title", ""),
+          "source_name": badge,
+          "platform": "يوتيوب",
+          "pub_date": pub_str,
+          "pub_timestamp": pub_ts,
+          "image_url": f"https://i.ytimg.com/vi/{v['vid']}/hqdefault.jpg",
+          "is_custom_target": 1,
+      }
+      _tag_custom_target_item(entry, t_info, badge)
+      all_channel_videos.append(entry)
 
-  all_channel_videos.sort(
-      key=lambda x: float(x.get("pub_timestamp", 0)), reverse=True
-  )
-
+  all_channel_videos.sort(key=lambda x: float(x.get("pub_timestamp", 0)), reverse=True)
   in_window = [
-      e
-      for e in all_channel_videos
-      if max_age_sec <= 0
-      or (now_ts - float(e.get("pub_timestamp", 0))) <= max_age_sec
+      e for e in all_channel_videos
+      if max_age_sec <= 0 or (now_ts - float(e.get("pub_timestamp", 0))) <= max_age_sec
   ]
-  chosen_list = in_window if in_window else all_channel_videos[:12]
+  chosen_list = in_window if in_window else all_channel_videos[:6]
   for entry in chosen_list:
     if entry["url"] not in seen_urls:
       seen_urls.add(entry["url"])
       results.append(entry)
 
   return results
-
 
 def _scrape_website_custom_target(
     t_info: dict, t_kw: str, when_tag: str, max_age_sec: int, seen_urls: set
