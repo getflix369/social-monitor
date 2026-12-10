@@ -154,11 +154,19 @@ x_live = [a for a in live_articles if a.get("platform") == "إكس"]
 yt_live = [a for a in live_articles if a.get("platform") == "يوتيوب"]
 tg_osint_live = [a for a in live_articles if a.get("platform") == "تلغرام OSINT"]
 other_live = [a for a in live_articles if a.get("platform") == "أخرى"]
+_sel_period_key = st.session_state.get("session_search_period", cfg.get("search_period", "آخر 7 أيام"))
+_target_max_age = float(SEARCH_PERIOD_MAP.get(_sel_period_key, {}).get("sec", 7 * 86400) or (7 * 86400))
 target_live = [
-    a for a in live_articles
+    a for a in all_articles
     if int(a.get("is_custom_target", 0)) == 1
     and (a.get("platform") == "يوتيوب" or belongs_to_any_custom_target(a, custom_targets))
+    and (
+        _target_max_age <= 0
+        or (now_ts - float(a.get("pub_timestamp") or a.get("created_at") or now_ts)) <= _target_max_age
+        or (now_ts - float(a.get("created_at") or a.get("pub_timestamp") or now_ts)) < 86400
+    )
 ]
+target_live.sort(key=lambda x: float(x.get("pub_timestamp", 0)), reverse=True)
 
 UNIFIED_MONITOR_OPTIONS = [
     ("all", "🌐 جميع الأخبار النشطة", "الرصد الشامل", len(live_articles)),
