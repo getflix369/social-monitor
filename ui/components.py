@@ -46,7 +46,7 @@ def inject_app_styles() -> None:
 
 
 @st.cache_data(ttl=25, show_spinner=False)
-def get_cached_articles(_cache_bust: float = 0.0) -> List[Dict[str, Any]]:
+def get_cached_articles(cache_bust: float = 0.0) -> List[Dict[str, Any]]:
     """Cached article loader to prevent redundant SQLite reads on every Streamlit rerun."""
     return fetch_articles_from_db(use_cache=True)
 
