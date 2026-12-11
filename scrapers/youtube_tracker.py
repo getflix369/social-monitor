@@ -27,7 +27,7 @@ from core.database import (
 from core.logging_config import get_logger
 from core.runtime import get_db_lock
 from core.security import parse_xml_safely, sanitize_href_url
-from core.text_utils import format_morocco_datetime, get_morocco_now
+from core.text_utils import clean_social_post_url, format_morocco_datetime, get_morocco_now, parse_custom_target_identity
 from services.ai_analyzer import _call_gemini_rest_or_sdk
 
 try:
@@ -582,11 +582,15 @@ def _append_to_daily_youtube_log(videos: List[Dict[str, Any]]) -> None:
     _save_json_atomic(YT_DAILY_LOG_FILE, fresh[:300])
 
 
-def _save_youtube_videos_to_db(videos: List[Dict[str, Any]], db_path: Optional[str] = None) -> int:
+def _save_youtube_videos_to_db_detailed(
+    videos: List[Dict[str, Any]],
+    db_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Insert or upgrade tracked YouTube channel videos with their #v4target tag."""
+    stats: Dict[str, Any] = {"added": 0, "updated": 0, "already_exists": 0, "errors": 0, "last_error": ""}
     if not videos:
-        return 0
+        return stats
     lock = get_db_lock()
-    added = 0
     now = time.time()
     with lock:
         conn = _open_sqlite_conn(db_path)
@@ -594,6 +598,43 @@ def _save_youtube_videos_to_db(videos: List[Dict[str, Any]], db_path: Optional[s
         c = conn.cursor()
         for v in videos:
             try:
+                raw_url = str(v.get("url") or "").strip()
+                clean_u = clean_social_post_url(raw_url) or raw_url
+                t_tag = str(v.get("_target_tag") or "").strip()
+                db_url = f"{clean_u}{t_tag}" if (t_tag and t_tag.lower() not in clean_u.lower()) else raw_url
+
+                # Check if exact tagged URL already exists
+                c.execute("SELECT id, is_custom_target, source_name FROM articles WHERE url = ? LIMIT 1", (db_url,))
+                row_exact = c.fetchone()
+                if row_exact:
+                    r_id, r_tgt, r_src = row_exact
+                    if int(r_tgt or 0) != 1 or not str(r_src or "").strip():
+                        c.execute(
+                            "UPDATE articles SET is_custom_target = 1, platform = 'يوتيوب', source_name = ?, category = ? WHERE id = ?",
+                            (v["source_name"], v.get("category", "رصد قنوات يوتيوب"), r_id),
+                        )
+                        stats["updated"] += 1
+                    else:
+                        stats["already_exists"] += 1
+                    continue
+
+                # Check if bare URL (without #v4target=) exists from earlier run/general scan -> upgrade it!
+                if clean_u != db_url:
+                    c.execute("SELECT id FROM articles WHERE url = ? LIMIT 1", (clean_u,))
+                    row_bare = c.fetchone()
+                    if row_bare:
+                        c.execute(
+                            """
+                            UPDATE articles
+                            SET url = ?, is_custom_target = 1, platform = 'يوتيوب',
+                                source_name = ?, category = ?, created_at = MAX(COALESCE(created_at, 0), ?)
+                            WHERE id = ?
+                            """,
+                            (db_url, v["source_name"], v.get("category", "رصد قنوات يوتيوب"), now, row_bare[0]),
+                        )
+                        stats["updated"] += 1
+                        continue
+
                 c.execute(
                     """
                     INSERT OR IGNORE INTO articles (
@@ -603,7 +644,7 @@ def _save_youtube_videos_to_db(videos: List[Dict[str, Any]], db_path: Optional[s
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
-                        v["url"],
+                        db_url,
                         v["title"],
                         "يوتيوب",
                         v["source_name"],
@@ -624,16 +665,24 @@ def _save_youtube_videos_to_db(videos: List[Dict[str, Any]], db_path: Optional[s
                     ),
                 )
                 if c.rowcount > 0:
-                    added += 1
+                    stats["added"] += 1
+                else:
+                    stats["already_exists"] += 1
             except Exception as exc:
+                stats["errors"] += 1
+                stats["last_error"] = str(exc)
                 logger.warning("Failed saving YouTube video %s: %s", v.get("video_id"), exc)
         conn.commit()
-        if added > 0 and db_path is None:
+        if (stats["added"] > 0 or stats["updated"] > 0) and db_path is None:
             sync_db_to_json(conn)
         conn.close()
-    if added > 0 and db_path is None:
+    if (stats["added"] > 0 or stats["updated"] > 0) and db_path is None:
         invalidate_articles_cache()
-    return added
+    return stats
+
+
+def _save_youtube_videos_to_db(videos: List[Dict[str, Any]], db_path: Optional[str] = None) -> int:
+    return int(_save_youtube_videos_to_db_detailed(videos, db_path=db_path)["added"])
 
 
 def collect_configured_youtube_channels() -> List[Dict[str, str]]:
@@ -904,27 +953,41 @@ def run_fast_youtube_rss_cycle(
     initialized_channels = set(seen_state.get("initialized_channels", []))
     seen_video_ids = set(seen_state.get("video_ids", []))
 
-    resolved: List[Tuple[str, str, str]] = []
+    resolved: List[Tuple[str, str, str, str]] = []
     for item in ch_list:
         ref = item.get("url", "").strip()
         kw = item.get("keyword", "").strip()
+        t_info = parse_custom_target_identity(ref) or {}
+        t_tag = str(t_info.get("target_tag") or "").strip()
         cid, title = resolve_youtube_channel_id(ref, cache=ch_cache)
         if cid:
-            resolved.append((cid, title or ref, kw))
+            if not t_tag:
+                t_tag = f"#v4target=yt_{cid.lower()}"
+            resolved.append((cid, title or ref, kw, t_tag))
 
     if not resolved:
-        return {"channels_checked": 0, "new_videos": 0, "alerted": 0, "saved_db": 0, "websub_renewed": 0}
+        return {
+            "channels_checked": 0,
+            "fetched_total": 0,
+            "new_videos": 0,
+            "alerted": 0,
+            "saved_db": 0,
+            "updated_db": 0,
+            "already_in_db": 0,
+            "db_errors": 0,
+            "websub_renewed": 0,
+        }
 
-    all_fetched: List[Tuple[str, List[Dict[str, Any]]]] = []
+    all_fetched: List[Tuple[str, str, List[Dict[str, Any]]]] = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, len(resolved))) as pool:
         future_map = {
-            pool.submit(fetch_channel_rss_videos, cid, kw): cid
-            for cid, _, kw in resolved
+            pool.submit(fetch_channel_rss_videos, cid, kw): (cid, t_tag)
+            for cid, _, kw, t_tag in resolved
         }
         for fut in concurrent.futures.as_completed(future_map):
-            cid = future_map[fut]
+            cid, t_tag = future_map[fut]
             try:
-                all_fetched.append((cid, fut.result()))
+                all_fetched.append((cid, t_tag, fut.result()))
             except Exception as exc:
                 logger.warning("RSS worker error for %s: %s", cid, exc)
 
@@ -937,10 +1000,11 @@ def run_fast_youtube_rss_cycle(
     recent_for_db: List[Dict[str, Any]] = []
     fetched_total = 0
 
-    for cid, vids in all_fetched:
+    for cid, t_tag, vids in all_fetched:
         fetched_total += len(vids)
         is_first_time = cid not in initialized_channels
         for idx_v, v in enumerate(vids):
+            v["_target_tag"] = t_tag
             pub_ts_v = float(v.get("pub_timestamp", 0))
             if pub_ts_v >= daily_log_cutoff:
                 recent_for_daily_log.append(v)
@@ -980,7 +1044,8 @@ def run_fast_youtube_rss_cycle(
         u_key = str(item_v.get("url") or item_v.get("video_id") or "")
         if u_key:
             db_candidates_map[u_key] = item_v
-    saved_db = _save_youtube_videos_to_db(list(db_candidates_map.values()), db_path=db_path)
+    db_save_stats = _save_youtube_videos_to_db_detailed(list(db_candidates_map.values()), db_path=db_path)
+    saved_db = int(db_save_stats["added"])
 
     alerted = 0
     if send_alerts and new_videos:
@@ -997,7 +1062,7 @@ def run_fast_youtube_rss_cycle(
     websub_cb = os.environ.get("YOUTUBE_WEBSUB_CALLBACK_URL", "").strip()
     websub_secret = os.environ.get("YOUTUBE_WEBSUB_SECRET", "").strip()
     if websub_cb.startswith("https://"):
-        for cid, _, _ in resolved:
+        for cid, _, _, _ in resolved:
             meta = ch_cache.setdefault(cid, {})
             last_sub = float(meta.get("websub_subscribed_at", 0))
             if (now - last_sub) >= 4 * 86400:
@@ -1017,5 +1082,9 @@ def run_fast_youtube_rss_cycle(
         "new_videos": len(new_videos),
         "alerted": alerted,
         "saved_db": saved_db,
+        "updated_db": int(db_save_stats["updated"]),
+        "already_in_db": int(db_save_stats["already_exists"]),
+        "db_errors": int(db_save_stats["errors"]),
+        "last_db_error": str(db_save_stats.get("last_error") or ""),
         "websub_renewed": websub_renewed,
     }
