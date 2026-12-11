@@ -159,7 +159,7 @@ _target_max_age = float(SEARCH_PERIOD_MAP.get(_sel_period_key, {}).get("sec", 7 
 target_live = [
     a for a in all_articles
     if int(a.get("is_custom_target", 0)) == 1
-    and (a.get("platform") == "يوتيوب" or belongs_to_any_custom_target(a, custom_targets))
+    and belongs_to_any_custom_target(a, custom_targets)
     and (
         _target_max_age <= 0
         or (now_ts - float(a.get("pub_timestamp") or a.get("created_at") or now_ts)) <= _target_max_age
@@ -209,6 +209,10 @@ def _switch_active_view(mode_k: str) -> None:
 
 def _bump_ui_cache() -> None:
     invalidate_articles_cache()
+    try:
+        get_cached_articles.clear()
+    except Exception:
+        pass
     st.session_state["_ui_cache_bust"] = time.time()
 
 
@@ -307,12 +311,14 @@ with st.sidebar:
                 seed_window_minutes=7 * 24 * 60,
                 send_alerts=is_admin,
             )
-        if yt_stats.get("saved_db", 0) > 0:
+        if yt_stats.get("saved_db", 0) > 0 or yt_stats.get("updated_db", 0) > 0:
             push_archive_snapshot_to_data_branch()
         _bump_ui_cache()
+        _err_part = f" | ⚠️ أخطاء: {yt_stats['db_errors']}" if yt_stats.get("db_errors", 0) > 0 else ""
         st.session_state["_yt_rss_notice"] = (
             f"✅ فحص {yt_stats['channels_checked']} قناة | جُلب: {yt_stats.get('fetched_total', 0)} فيديو | "
-            f"جديد: {yt_stats['new_videos']} | حُفظ: {yt_stats['saved_db']}"
+            f"جديد: {yt_stats['new_videos']} | حُفظ: {yt_stats['saved_db']} | "
+            f"محدّث: {yt_stats.get('updated_db', 0)} | موجود مسبقاً: {yt_stats.get('already_in_db', 0)}{_err_part}"
         )
         st.rerun()
     if st.session_state.get("_yt_rss_notice"):
@@ -350,6 +356,10 @@ with st.sidebar:
                 save_custom_targets(custom_targets, purge_callback=purge_invalid_articles_from_db)
                 _bump_ui_cache()
                 st.rerun()
+        if is_admin and st.button("🧹 تنظيف نتائج المخصص القديمة", key="btn_purge_stale_targets", use_container_width=True):
+            purge_invalid_articles_from_db()
+            _bump_ui_cache()
+            st.rerun()
 
     # قسم إعدادات المشرف
     render_html('<div class="sidebar-group-label">🛡️ الإدارة والأمان</div>')
@@ -579,11 +589,17 @@ def execute_interactive_scan(mode_key: str) -> None:
     if not is_stop_requested():
         update_ui_progress(0.94, "تحديث الأرشيف والمزامنة السحابية...")
         is_web_kw = mode_key == "web_keyword"
-        added_count = incremental_added + (
+        saved_now = (
             quick_process_and_save(collected, cfg, is_target_run=is_target_mode, open_web_keyword=is_web_kw)
             if collected
             else 0
         )
+        added_count = incremental_added + saved_now
+        if is_target_mode:
+            rt_state["last_custom_pipeline_stats"] = {
+                "collected": len(collected),
+                "saved_new": saved_now,
+            }
         if is_web_kw:
             translated_kw_list = []
             for _wk_item in collected[:30]:
@@ -829,11 +845,17 @@ render_html(
     f'<div style="font-size:0.8rem;font-weight:800;color:#6ee7b7;background:rgba(16,185,129,0.14);border:1px solid rgba(52,211,153,0.35);padding:3px 12px;border-radius:999px;">النتائج: {total_matching} (المعروض: {len(paginated_articles)})</div></div>'
 )
 
-if selected_mode_key == "target" and rt_state.get("last_custom_scan_diag"):
-    with st.expander("🔍 تشخيص فحص القنوات المخصصة (نتيجة كل قناة)", expanded=True):
-        for d_row in rt_state["last_custom_scan_diag"]:
-            cid_txt = f" | `UC`: `{d_row['cid']}`" if d_row.get("cid") else ""
-            st.markdown(f"- `{d_row['target']}`{cid_txt} — {d_row['status']}")
+if selected_mode_key == "target":
+    if len(displayed_articles) < len(target_live):
+        st.warning(f"⚠️ توجد فلاتر بحث نشطة تخفي {len(target_live) - len(displayed_articles)} نتيجة من القنوات المخصصة. اضغط **🔄 مسح** لإظهار كل الفيديوهات.")
+    if rt_state.get("last_custom_scan_diag"):
+        with st.expander("🔍 تشخيص فحص القنوات المخصصة (نتيجة كل قناة)", expanded=True):
+            p_stats = rt_state.get("last_custom_pipeline_stats") or {}
+            if p_stats:
+                st.caption(f"إجمالي المجلوب من القنوات: {p_stats.get('collected', 0)} | حُفظ كجديد في القاعدة: {p_stats.get('saved_new', 0)} | المعروض حالياً في المخصص: {len(target_live)}")
+            for d_row in rt_state["last_custom_scan_diag"]:
+                cid_txt = f" | `UC`: `{d_row['cid']}`" if d_row.get("cid") else ""
+                st.markdown(f"- `{d_row['target']}`{cid_txt} — {d_row['status']}")
 
 render_article_cards(paginated_articles, empty_msg="لا توجد منشورات تطابق معايير الفلترة الحالية.")
 
