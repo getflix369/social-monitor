@@ -82,9 +82,11 @@ from services.reports import (
     build_daily_report_data,
     generate_report_docx_bytes,
     generate_report_pdf_bytes,
+    generate_selected_articles_docx_bytes,
 )
 from services.telegram_bot import send_telegram_daily_press_review
 from ui.components import (
+    get_article_selection_key,
     get_cached_articles,
     inject_app_styles,
     render_article_cards,
@@ -857,7 +859,91 @@ if selected_mode_key == "target":
                 cid_txt = f" | `UC`: `{d_row['cid']}`" if d_row.get("cid") else ""
                 st.markdown(f"- `{d_row['target']}`{cid_txt} — {d_row['status']}")
 
-render_article_cards(paginated_articles, empty_msg="لا توجد منشورات تطابق معايير الفلترة الحالية.")
+# شريط تحديد الأخبار وتصديرها إلى ملف Word وفق النموذج الرسمي
+if "selected_export_keys" not in st.session_state or not isinstance(st.session_state["selected_export_keys"], set):
+    st.session_state["selected_export_keys"] = set()
+selected_export_keys: set = st.session_state["selected_export_keys"]
+
+
+def _toggle_article_export_selection(art_key: str, widget_key: str) -> None:
+    if st.session_state.get(widget_key, False):
+        st.session_state["selected_export_keys"].add(art_key)
+    else:
+        st.session_state["selected_export_keys"].discard(art_key)
+    st.session_state.pop("_selected_docx_payload", None)
+
+
+all_by_sel_key = {get_article_selection_key(a): a for a in all_articles}
+selected_export_items = [
+    all_by_sel_key[k] for k in selected_export_keys if k in all_by_sel_key
+]
+selected_export_items.sort(key=lambda x: float(x.get("pub_timestamp") or x.get("created_at") or 0), reverse=True)
+sel_count = len(selected_export_items)
+
+with st.container():
+    col_sel_info, col_sel_page, col_sel_all, col_sel_clear, col_sel_exp = st.columns(
+        [1.55, 1.0, 1.05, 0.85, 1.35], gap="small"
+    )
+    with col_sel_info:
+        render_html(
+            f'<div dir="rtl" style="background:rgba(12,33,43,0.85);border:1px solid rgba(212,175,55,0.35);'
+            f'border-radius:10px;padding:7px 12px;font-size:0.84rem;font-weight:700;color:#f3e5ab;text-align:center;">'
+            f'☑️ الأخبار المحددة للتصدير: <span style="color:#6ee7b7;">{sel_count}</span></div>'
+        )
+    with col_sel_page:
+        if st.button("☑️ تحديد المعروض", key="btn_sel_visible_page", use_container_width=True):
+            for _pa in paginated_articles:
+                selected_export_keys.add(get_article_selection_key(_pa))
+            st.session_state.pop("_selected_docx_payload", None)
+            st.rerun()
+    with col_sel_all:
+        if st.button("☑️ تحديد كل القسم", key="btn_sel_all_displayed", use_container_width=True):
+            for _da in displayed_articles:
+                selected_export_keys.add(get_article_selection_key(_da))
+            st.session_state.pop("_selected_docx_payload", None)
+            st.rerun()
+    with col_sel_clear:
+        if st.button("✖️ مسح", key="btn_clear_sel_export", use_container_width=True, disabled=(sel_count == 0)):
+            selected_export_keys.clear()
+            st.session_state.pop("_selected_docx_payload", None)
+            st.rerun()
+    with col_sel_exp:
+        cached_sel_doc = st.session_state.get("_selected_docx_payload")
+        if isinstance(cached_sel_doc, dict) and cached_sel_doc.get("count") == sel_count and sel_count > 0:
+            st.download_button(
+                f"⬇️ تحميل Word ({sel_count})",
+                data=cached_sel_doc["bytes"],
+                file_name=cached_sel_doc["filename"],
+                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                key="dl_selected_articles_docx",
+                type="primary",
+                use_container_width=True,
+            )
+        else:
+            if st.button(
+                f"📝 تصدير Word ({sel_count})",
+                key="btn_build_selected_docx",
+                type="primary" if sel_count > 0 else "secondary",
+                use_container_width=True,
+                disabled=(sel_count == 0),
+            ):
+                with st.spinner(f"جاري تجهيز ملف Word لـ {sel_count} خبر مع الصور والنصوص..."):
+                    docx_bytes = generate_selected_articles_docx_bytes(selected_export_items, fetch_full_text=True)
+                ma_stamp = _get_morocco_now().strftime("%Y-%m-%d_%H%M")
+                st.session_state["_selected_docx_payload"] = {
+                    "count": sel_count,
+                    "bytes": docx_bytes,
+                    "filename": f"dashboard_export_{ma_stamp}.docx",
+                }
+                st.rerun()
+
+render_article_cards(
+    paginated_articles,
+    empty_msg="لا توجد منشورات تطابق معايير الفلترة الحالية.",
+    selectable=True,
+    selected_keys=selected_export_keys,
+    on_toggle_cb=_toggle_article_export_selection,
+)
 
 if total_matching > page_limit:
     if st.button(f"⬇️ عرض المزيد ({total_matching - page_limit} خبر إضافي)", key="btn_load_more_articles", use_container_width=True):
