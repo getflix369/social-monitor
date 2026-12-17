@@ -518,3 +518,275 @@ def generate_report_docx_bytes(report_data: dict) -> bytes:
     return buf.getvalue()
 
 
+# ---------------------------------------------------------------------------
+# Selected Articles Word Export (Exact Dashboard Export Template Layout)
+# ---------------------------------------------------------------------------
+def _format_export_datetime(item: dict) -> str:
+  """Format article date as YYYY-MM-DD HH:MM:SS in Morocco time (Africa/Casablanca)."""
+  pub_ts = item.get("pub_timestamp") or item.get("created_at")
+  try:
+    ts_val = float(pub_ts)
+    if ts_val > 0:
+      tz_ma = ZoneInfo("Africa/Casablanca") if ZoneInfo is not None else timezone(timedelta(hours=1))
+      return datetime.fromtimestamp(ts_val, tz=tz_ma).strftime("%Y-%m-%d %H:%M:%S")
+  except Exception:
+    pass
+  raw_d = clean_display_text(item.get("pub_date") or "")
+  if raw_d:
+    if re.match(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$", raw_d):
+      return f"{raw_d}:00"
+    return raw_d
+  return _get_morocco_now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _extract_export_domain(item: dict) -> str:
+  """Extract clean site domain (e.g. www.hespress.com, madar21.com) matching the template."""
+  import urllib.parse
+
+  raw_u = clean_social_post_url(str(item.get("url") or "").strip())
+  if raw_u:
+    try:
+      netloc = (urllib.parse.urlparse(raw_u).netloc or "").strip()
+      if netloc:
+        return netloc
+    except Exception:
+      pass
+  return clean_display_text(item.get("source_name") or item.get("platform") or "المصدر")
+
+
+def _download_image_for_docx(image_url: str) -> bytes | None:
+  """SSRF-safe image download + Pillow normalization to PNG/JPEG for python-docx."""
+  if not image_url or not str(image_url).strip().startswith(("http://", "https://")):
+    return None
+  try:
+    import requests
+    from config.constants import DEFAULT_HEADERS
+    from core.security import validate_public_url
+
+    ok_u, _ = validate_public_url(image_url, resolve_dns=True)
+    if not ok_u:
+      return None
+    resp = requests.get(
+        image_url,
+        headers={**DEFAULT_HEADERS, "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"},
+        timeout=7,
+        stream=True,
+    )
+    if resp.status_code != 200:
+      return None
+    raw_bytes = resp.content[:6 * 1024 * 1024]
+    if not raw_bytes or len(raw_bytes) < 256:
+      return None
+    # Convert WebP / AVIF / unsupported formats cleanly to PNG/JPEG via Pillow
+    try:
+      from PIL import Image
+
+      with Image.open(io.BytesIO(raw_bytes)) as im:
+        fmt = (im.format or "").upper()
+        if fmt in ("JPEG", "PNG"):
+          return raw_bytes
+        if im.mode in ("RGBA", "LA", "P"):
+          out_buf = io.BytesIO()
+          im.convert("RGBA").save(out_buf, format="PNG")
+          return out_buf.getvalue()
+        out_buf = io.BytesIO()
+        im.convert("RGB").save(out_buf, format="JPEG", quality=88)
+        return out_buf.getvalue()
+    except Exception:
+      # If Pillow is unavailable, allow raw JPEG/PNG signatures directly
+      if raw_bytes[:3] == b"\xff\xd8\xff" or raw_bytes[:8] == b"\x89PNG\r\n\x1a\n":
+        return raw_bytes
+      return None
+  except Exception:
+    return None
+
+
+def _fetch_full_article_body_for_export(item: dict) -> str:
+  """Return full article body text (fetching from URL when stored snippet is short)."""
+  existing_raw = clean_display_text(item.get("raw_snippet") or "")
+  existing_sum = clean_display_text(item.get("summary") or "")
+  best_local = existing_raw if len(existing_raw) >= len(existing_sum) else existing_sum
+
+  # If we already have rich text or it's a YouTube/social item, use it directly
+  plat = str(item.get("platform") or "")
+  url_clean = clean_social_post_url(str(item.get("url") or "").strip())
+  if len(best_local) >= 480 or plat == "يوتيوب" or not url_clean.startswith(("http://", "https://")):
+    return best_local
+
+  try:
+    import requests
+    from bs4 import BeautifulSoup
+    from config.constants import DEFAULT_HEADERS
+    from core.security import validate_public_url
+
+    ok_u, _ = validate_public_url(url_clean, resolve_dns=True)
+    if not ok_u:
+      return best_local
+    resp = requests.get(url_clean, headers=DEFAULT_HEADERS, timeout=6)
+    if resp.status_code != 200 or not resp.text:
+      return best_local
+    soup = BeautifulSoup(resp.text, "html.parser")
+    for tag in soup(["script", "style", "noscript", "header", "footer", "nav", "aside", "form", "iframe"]):
+      tag.decompose()
+    container = (
+        soup.find("article")
+        or soup.find(attrs={"class": re.compile(r"(article|entry|post|content|story|body)", re.I)})
+        or soup.body
+    )
+    if not container:
+      return best_local
+    paras = []
+    seen_p = set()
+    for p_el in container.find_all("p"):
+      txt = re.sub(r"\s+", " ", p_el.get_text(" ", strip=True)).strip()
+      if len(txt) < 25 or txt in seen_p:
+        continue
+      seen_p.add(txt)
+      paras.append(txt)
+    extracted = "\n".join(paras[:35]).strip()
+    if len(extracted) > len(best_local):
+      return extracted
+  except Exception:
+    pass
+  return best_local
+
+
+def _prepare_single_export_item(item: dict, fetch_full_text: bool = True) -> dict:
+  """Fetch image bytes + full body text for one selected article."""
+  raw_img = sanitize_href_url(str(item.get("image_url") or "").strip(), default="")
+  img_bytes = _download_image_for_docx(raw_img) if raw_img else None
+  body_txt = (
+      _fetch_full_article_body_for_export(item)
+      if fetch_full_text
+      else (clean_display_text(item.get("raw_snippet") or "") or clean_display_text(item.get("summary") or ""))
+  )
+  ar_title, ar_summary = _ensure_arabic_title_and_summary(item, fast_render=True)
+  title_txt = clean_display_text(item.get("title") or ar_title or "")
+  if not body_txt:
+    body_txt = ar_summary or ""
+  return {
+      "date_str": _format_export_datetime(item),
+      "domain": _extract_export_domain(item),
+      "title": title_txt,
+      "img_bytes": img_bytes,
+      "body": body_txt,
+  }
+
+
+def generate_selected_articles_docx_bytes(
+    articles: list,
+    fetch_full_text: bool = True,
+) -> bytes:
+  """توليد ملف Word (.docx) للأخبار المحددة مطابقاً تماماً لتخطيط وتنسيق النموذج الرسمي المرفق."""
+  import concurrent.futures
+  from docx import Document
+  from docx.oxml import OxmlElement
+  from docx.enum.text import WD_BREAK
+  from docx.shared import Inches, Pt, RGBColor
+
+  items_list = [a for a in (articles or []) if isinstance(a, dict)]
+  prepared: list[dict] = []
+  if items_list:
+    max_w = min(6, len(items_list))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max_w) as pool:
+      futs = [pool.submit(_prepare_single_export_item, it, fetch_full_text) for it in items_list]
+      for fut in futs:
+        try:
+          prepared.append(fut.result())
+        except Exception as exc:
+          logger.warning("Export item preparation error: %s", exc)
+
+  doc = Document()
+
+  # Exact page geometry from dashboard_export template (Letter 8.5x11, 1.25in L/R, 1.0in T/B)
+  for sec in doc.sections:
+    sec.page_width = Inches(8.5)
+    sec.page_height = Inches(11.0)
+    sec.left_margin = Inches(1.25)
+    sec.right_margin = Inches(1.25)
+    sec.top_margin = Inches(1.0)
+    sec.bottom_margin = Inches(1.0)
+
+  # Exact Normal style: Calibri 14pt
+  normal_style = doc.styles["Normal"]
+  normal_style.font.name = "Calibri"
+  normal_style.font.size = Pt(14)
+
+  def _set_bidi(paragraph) -> None:
+    pPr = paragraph._p.get_or_add_pPr()
+    bidi = OxmlElement("w:bidi")
+    pPr.append(bidi)
+
+  title_color = RGBColor(0x00, 0x67, 0x66)  # Exact #006766 teal from template
+  separator_line = "-" * 50  # Exact 50 hyphens from template
+
+  for idx, entry in enumerate(prepared):
+    # 1. التاريخ: YYYY-MM-DD HH:MM:SS
+    p_date = doc.add_paragraph()
+    _set_bidi(p_date)
+    r_dlbl = p_date.add_run("التاريخ: ")
+    r_dlbl.bold = True
+    p_date.add_run(entry["date_str"])
+
+    # 2. الموقع: domain
+    p_site = doc.add_paragraph()
+    _set_bidi(p_site)
+    r_slbl = p_site.add_run("الموقع: ")
+    r_slbl.bold = True
+    p_site.add_run(entry["domain"])
+
+    # 3. العنوان: title (Bold + #006766)
+    p_title = doc.add_paragraph()
+    _set_bidi(p_title)
+    r_t = p_title.add_run(f"العنوان: {entry['title']}")
+    r_t.bold = True
+    r_t.font.color.rgb = title_color
+
+    # 4. الصورة:
+    p_img_lbl = doc.add_paragraph()
+    _set_bidi(p_img_lbl)
+    r_ilbl = p_img_lbl.add_run("الصورة: ")
+    r_ilbl.bold = True
+
+    # 5. Embedded image (5.00 in width) or [فشل تحميل الصورة]
+    if entry.get("img_bytes"):
+      p_img = doc.add_paragraph()
+      _set_bidi(p_img)
+      try:
+        p_img.add_run().add_picture(io.BytesIO(entry["img_bytes"]), width=Inches(5.0))
+      except Exception:
+        p_img.add_run("[فشل تحميل الصورة]")
+    else:
+      p_img_fail = doc.add_paragraph()
+      _set_bidi(p_img_fail)
+      p_img_fail.add_run("[فشل تحميل الصورة]")
+
+    # 6. الموضوع:
+    p_subj_lbl = doc.add_paragraph()
+    _set_bidi(p_subj_lbl)
+    r_mlbl = p_subj_lbl.add_run("الموضوع: ")
+    r_mlbl.bold = True
+
+    # 7. Body text (lines separated by line breaks inside paragraph, matching template)
+    p_body = doc.add_paragraph()
+    _set_bidi(p_body)
+    body_lines = [ln.strip() for ln in str(entry.get("body") or "").splitlines() if ln.strip()]
+    for l_idx, ln in enumerate(body_lines):
+      if l_idx > 0:
+        p_body.add_run().add_break()
+      p_body.add_run(ln)
+
+    # 8. Separator (50 hyphens)
+    p_sep = doc.add_paragraph()
+    _set_bidi(p_sep)
+    p_sep.add_run(separator_line)
+
+    # 9. Page break between articles (not after last)
+    if idx < len(prepared) - 1:
+      p_pb = doc.add_paragraph()
+      _set_bidi(p_pb)
+      p_pb.add_run().add_break(WD_BREAK.PAGE)
+
+  buf = io.BytesIO()
+  doc.save(buf)
+  return buf.getvalue()
