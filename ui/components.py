@@ -4,11 +4,12 @@ and Streamlit data caching.
 
 from __future__ import annotations
 
+import hashlib
 import html
 import os
 import re
 import time
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import streamlit as st
 
@@ -51,9 +52,20 @@ def get_cached_articles(cache_bust: float = 0.0) -> List[Dict[str, Any]]:
     return fetch_articles_from_db(use_cache=True)
 
 
+def get_article_selection_key(item: Dict[str, Any]) -> str:
+    """Stable unique selection key for an article across pagination and view switches."""
+    u = str(item.get("url") or "").strip()
+    if u:
+        return u
+    return f"id:{item.get('id', '')}|{item.get('title', '')}"
+
+
 def render_article_cards(
     items_list: List[Dict[str, Any]],
     empty_msg: str = "لا توجد منشورات مرصودة حالياً في هذا القسم.",
+    selectable: bool = False,
+    selected_keys: Optional[set] = None,
+    on_toggle_cb=None,
 ) -> None:
     if not items_list:
         render_html(
@@ -139,8 +151,12 @@ def render_article_cards(
             else ""
         )
 
+        sel_key = get_article_selection_key(item)
+        is_sel = bool(selectable and selected_keys is not None and sel_key in selected_keys)
+        sel_border = "border:1.5px solid #d4af37;box-shadow:0 0 0 1px rgba(212,175,55,0.35);" if is_sel else ""
+
         card_html = (
-            f'<div class="news-card {css_cls}" dir="rtl">'
+            f'<div class="news-card {css_cls}" dir="rtl" style="{sel_border}">'
             '<div class="news-card-layout" dir="rtl">'
             '<div class="news-thumb-box">'
             f'<img class="news-thumb-img" src="{final_img_src}" alt="thumbnail" loading="lazy" '
@@ -164,6 +180,19 @@ def render_article_cards(
             f'<div><a class="news-link" href="{url_safe}" target="_blank" rel="noopener noreferrer">🔗 فتح المصدر الأصلي</a></div>'
             "</div></div></div>"
         )
-        cards_buffer.append(card_html)
+        if selectable:
+            cb_hash = hashlib.md5(sel_key.encode("utf-8", errors="ignore")).hexdigest()[:12]
+            cb_widget_key = f"sel_art_{cb_hash}"
+            st.checkbox(
+                f"☑️ تحديد للتصدير إلى Word — {raw_src}",
+                value=is_sel,
+                key=cb_widget_key,
+                on_change=on_toggle_cb,
+                args=(sel_key, cb_widget_key),
+            )
+            render_html(card_html)
+        else:
+            cards_buffer.append(card_html)
 
-    render_html("\n".join(cards_buffer))
+    if cards_buffer:
+        render_html("\n".join(cards_buffer))
